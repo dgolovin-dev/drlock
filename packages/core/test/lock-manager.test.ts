@@ -1,0 +1,449 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { LockManager, LockAbortError, LockAcquireTimeoutError, LockReleaseError, LockManagerClosedError, LockSubscribeUnavailableError } from '../src/lock-manager.ts';
+import { MemoryStore } from '../src/memory.ts';
+
+function makeLocks(opts: Record<string, unknown> = {}): LockManager {
+  return new LockManager(new MemoryStore(), { ttlMs: 1000, acquireTimeoutMs: 2000, ...opts });
+}
+
+async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 1000): Promise<void> {
+  const start = Date.now();
+  while (!(await predicate())) {
+    if (Date.now() - start > timeoutMs) throw new Error('waitFor timeout');
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+test('constructor rejects invalid timing options', () => {
+  assert.throws(() => new LockManager(new MemoryStore(), { ttlMs: 0 }), /ttlMs/);
+  assert.throws(() => new LockManager(new MemoryStore(), { ttlMs: -1 }), /ttlMs/);
+  assert.throws(() => new LockManager(new MemoryStore(), { ttlMs: Number.NaN }), /ttlMs/);
+  assert.throws(() => new LockManager(new MemoryStore(), { acquireTimeoutMs: -1 }), /acquireTimeoutMs/);
+  assert.throws(() => new LockManager(new MemoryStore(), { acquireTimeoutMs: Number.NaN }), /acquireTimeoutMs/);
+  assert.throws(() => new LockManager(new MemoryStore(), { pollIntervalMs: 0 }), /pollIntervalMs/);
+  assert.throws(() => new LockManager(new MemoryStore(), { pollIntervalMs: Number.NaN }), /pollIntervalMs/);
+});
+
+test('acquire rejects invalid per-call options and empty keys', async () => {
+  const locks = makeLocks();
+  await assert.rejects(locks.acquire('k', { ttlMs: 0 }), /ttlMs/);
+  await assert.rejects(locks.acquire('k', { ttlMs: Number.NaN }), /ttlMs/);
+  await assert.rejects(locks.acquire('k', { acquireTimeoutMs: -1 }), /acquireTimeoutMs/);
+  await assert.rejects(locks.acquire([]), /keys/);
+  await assert.rejects(locks.tryAcquire([]), /keys/);
+  await assert.rejects(locks.runLocked([], async () => {}), /keys/);
+});
+
+test('close and waitAllReleased reject invalid timeouts', async () => {
+  const locks = makeLocks();
+  await assert.rejects(locks.waitAllReleased(-1), /waitAllReleased/);
+  await assert.rejects(locks.close(Number.NaN), /close/);
+  await locks.close();
+});
+
+test('runLocked runs the function and releases the lock', async () => {
+  const locks = makeLocks();
+  const result = await locks.runLocked('k', async () => 42);
+  assert.equal(result, 42);
+  const info = await locks.getLockInfo('k');
+  assert.equal(info, null);
+});
+
+test('runLocked is reentrant within the same context', async () => {
+  const locks = makeLocks();
+  await locks.runLocked('k', async () => {
+    await locks.runLocked('k', async () => {
+      const info = await locks.getLockInfo('k');
+      assert.ok(info);
+      assert.equal(info.acquiredInThisContext, true);
+    });
+  });
+  assert.equal(await locks.getLockInfo('k'), null);
+});
+
+test('two different contexts contend; join is reentrant', async () => {
+  const locks = makeLocks();
+  const leaseA = await locks.runInContext('contextX', () => locks.acquire('k'));
+  const denied = await locks.runInContext('contextY', () => locks.tryAcquire('k'));
+  assert.equal(denied, undefined);
+
+  // Join: re-entry by the same context id.
+  const leaseA2 = await locks.runInContext('contextX', () => locks.acquire('k'));
+  await leaseA.release();
+  assert.ok(await locks.getLockInfo('k'));
+  await leaseA2.release();
+  assert.equal(await locks.getLockInfo('k'), null);
+});
+
+test('multilock is all-or-nothing (rollback on partial failure)', async () => {
+  const locks = makeLocks();
+  const leaseB = await locks.runInContext('contextA', () => locks.acquire('b'));
+  const result = await locks.runInContext('contextB', () => locks.tryAcquire(['a', 'b']));
+  assert.equal(result, undefined);
+  assert.equal(await locks.getLockInfo('a'), null);
+  await leaseB.release();
+});
+
+test('multilock succeeds when all keys are free', async () => {
+  const locks = makeLocks();
+  // eslint-disable-next-line @drlock/require-release -- intentional test violation: exercises raw lease lifecycle
+  const lease = await locks.acquire(['a', 'b']);
+  assert.ok(lease);
+  await lease.release();
+  assert.equal(await locks.getLockInfo('a'), null);
+  assert.equal(await locks.getLockInfo('b'), null);
+});
+
+test('acquire times out when the lock is acquired', async () => {
+  const locks = makeLocks();
+  // eslint-disable-next-line @drlock/require-release -- intentional test violation: exercises raw lease lifecycle
+  const lease = await locks.acquire('k');
+  await assert.rejects(
+    () => locks.runInContext('other', () => locks.acquire('k', { acquireTimeoutMs: 100 })),
+    LockAcquireTimeoutError,
+  );
+  await lease.release();
+});
+
+test('acquire rejects immediately when the signal is already aborted', async () => {
+  const locks = makeLocks();
+  const ac = new AbortController();
+  ac.abort();
+  await assert.rejects(locks.acquire('k', { abortSignal: ac.signal }), LockAbortError);
+  assert.deepEqual(await locks.getLockInfoAll(), {});
+});
+
+test('abort signal cancels a pending acquire', async () => {
+  const locks = makeLocks({ acquireTimeoutMs: 5000 });
+  // eslint-disable-next-line @drlock/require-release -- intentional test violation: exercises raw lease lifecycle
+  const lease = await locks.acquire('k');
+  const ac = new AbortController();
+  const pending = locks.runInContext('other', () => locks.acquire('k', { abortSignal: ac.signal }));
+  ac.abort();
+  await assert.rejects(pending, LockAbortError);
+  await lease.release();
+});
+
+test('info reports acquiredInThisContext for the owning context', async () => {
+  const locks = makeLocks();
+  await locks.runInContext('contextX', async () => {
+    // eslint-disable-next-line @drlock/require-release -- intentional test violation: exercises raw lease lifecycle
+    const lease = await locks.acquire('k');
+    const info = await locks.getLockInfo('k');
+    assert.ok(info);
+    assert.equal(info.acquiredInThisContext, true);
+    assert.equal(info.contextId, 'contextX');
+    await lease.release();
+  });
+});
+
+test('getLockInfoAll returns every acquired lock keyed by name', async () => {
+  const locks = makeLocks();
+  const a = await locks.runInContext('ctxA', () => locks.acquire('a'));
+  const b = await locks.runInContext('ctxB', () => locks.acquire('b'));
+
+  const all = await locks.getLockInfoAll();
+  assert.deepEqual(Object.keys(all).sort(), ['a', 'b']);
+  assert.ok(all['a']);
+  assert.ok(all['b']);
+  assert.equal(all['a']!.acquiredInThisContext, false);
+
+  await a.release();
+  await b.release();
+  assert.deepEqual(await locks.getLockInfoAll(), {});
+});
+
+test('close with active locks force-releases them and wakes waitAllReleased', async () => {
+  const warnings: string[] = [];
+  const logger = { warn: (m: string) => { warnings.push(m); }, error() {} };
+  const store = new MemoryStore();
+  const release = store.release.bind(store);
+  let releases = 0;
+  store.release = (opts) => {
+    releases++;
+    return release(opts);
+  };
+  const locks = new LockManager(store, { ttlMs: 1000, logger });
+  // eslint-disable-next-line @drlock/require-release -- intentional test violation: exercises raw lease lifecycle
+  const lease = await locks.acquire('k');
+  const idle = locks.waitAllReleased();
+  await locks.close();
+  await idle;
+  assert.equal(releases, 1);
+  assert.ok(warnings.some((w) => w.includes('force-releasing')));
+  await lease.release();
+});
+
+test('waitAllReleased resolves with a warning on timeout', async () => {
+  const warnings: string[] = [];
+  const logger = { warn: (m: string) => { warnings.push(m); }, error() {} };
+  const locks = new LockManager(new MemoryStore(), { ttlMs: 1000, logger });
+  // eslint-disable-next-line @drlock/require-release -- intentional test violation: exercises raw lease lifecycle
+  const lease = await locks.acquire('k');
+  await locks.waitAllReleased(10);
+  assert.ok(warnings.some((w) => w.includes('timed out')));
+  await lease.release();
+  await locks.close();
+});
+
+test('acquire falls back to polling when subscribe is unavailable', async () => {
+  const errors: string[] = [];
+  const logger = { warn() {}, error: (m: string) => { errors.push(m); } };
+  const store = new MemoryStore();
+  const [holder] = await store.acquire({ keys: ['k'], contextId: 'other', workerId: 'other', ttlMs: 1000 });
+  assert.ok(holder);
+  const polling = {
+    acquire: store.acquire.bind(store),
+    release: store.release.bind(store),
+    getState: store.getState.bind(store),
+    list: store.list.bind(store),
+    close: async () => {},
+    subscribe: async () => { throw new LockSubscribeUnavailableError(); },
+  };
+  const locks = new LockManager(polling, { ttlMs: 1000, acquireTimeoutMs: 500, pollIntervalMs: 10, logger });
+  setTimeout(() => {
+    void store.release({ keys: ['k'], contextId: 'other', workerId: 'other' });
+  }, 30);
+
+  // eslint-disable-next-line @drlock/require-release -- intentional test violation: exercises raw lease lifecycle
+  const lease = await locks.acquire('k');
+  await lease.release();
+  await locks.close();
+  assert.deepEqual(errors, []);
+});
+
+test('acquireTimeout bounds an in-flight store call and cleans up late success', async () => {
+  const logger = { warn() {}, error() {} };
+  const store = new MemoryStore();
+  const acquire = store.acquire.bind(store);
+  let openGate!: () => void;
+  const gate = new Promise<void>((resolve) => { openGate = resolve; });
+  store.acquire = async (opts) => {
+    const result = await acquire(opts);
+    await gate;
+    return result;
+  };
+
+  const locks = new LockManager(store, { ttlMs: 1000, acquireTimeoutMs: 10, logger });
+  await assert.rejects(locks.acquire('k'), LockAcquireTimeoutError);
+  openGate();
+  await waitFor(async () => (await store.getState('k')) === null);
+  await locks.close();
+});
+
+test('acquire in flight during close rejects with LockManagerClosedError', async () => {
+  const logger = { warn() {}, error() {} };
+  const store = new MemoryStore();
+  const acquire = store.acquire.bind(store);
+  let started!: () => void;
+  const startedPromise = new Promise<void>((resolve) => { started = resolve; });
+  let openGate!: () => void;
+  const gate = new Promise<void>((resolve) => { openGate = resolve; });
+  store.acquire = async (opts) => {
+    started();
+    const result = await acquire(opts);
+    await gate;
+    return result;
+  };
+
+  const locks = new LockManager(store, { ttlMs: 1000, logger });
+  const pending = locks.acquire('k');
+  await startedPromise;
+  await locks.close();
+  openGate();
+  await assert.rejects(pending, LockManagerClosedError);
+});
+
+test('close timeout warns and returns', async () => {
+  const warnings: string[] = [];
+  const logger = { warn: (m: string) => { warnings.push(m); }, error() {} };
+  const store = new MemoryStore();
+  store.release = () => new Promise(() => {});
+  const locks = new LockManager(store, { ttlMs: 1000, logger });
+  // eslint-disable-next-line @drlock/require-release -- intentional test violation: exercises raw lease lifecycle
+  await locks.acquire('k');
+  await locks.close(10);
+  assert.ok(warnings.some((w) => w.includes('close() timed out')));
+  await assert.rejects(locks.acquire('k'), /LockManager is closed/);
+});
+
+test('waitAllReleased after close returns with a warning', async () => {
+  const warnings: string[] = [];
+  const logger = { warn: (m: string) => { warnings.push(m); }, error() {} };
+  const locks = new LockManager(new MemoryStore(), { ttlMs: 1000, logger });
+  await locks.close();
+  await locks.waitAllReleased();
+  assert.ok(warnings.some((w) => w.includes('after close')));
+});
+
+test('double release with throw rejects with LockReleaseError', async () => {
+  const locks = makeLocks();
+  // eslint-disable-next-line @drlock/require-release -- intentional test violation: exercises raw lease lifecycle
+  const lease = await locks.acquire('k');
+  await lease.release();
+  await assert.rejects(lease.release('throw'), LockReleaseError);
+});
+
+test('double release is a no-op', async () => {
+  const locks = makeLocks();
+  // eslint-disable-next-line @drlock/require-release -- intentional test violation: exercises raw lease lifecycle
+  const lease = await locks.acquire('k');
+  await lease.release();
+  await lease.release();
+  assert.equal(await locks.getLockInfo('k'), null);
+});
+
+test('a stale lease does not release a newer holder', async () => {
+  const logger = { warn() {}, error() {} };
+  const locks = makeLocks({ ttlMs: 10, logger });
+  // eslint-disable-next-line @drlock/require-release -- intentional test violation: exercises raw lease lifecycle
+  const lease = await locks.acquire('k');
+  await new Promise((r) => setTimeout(r, 20));
+  const newer = await locks.runInContext('other', () => locks.acquire('k')); // steals after expiry
+  await lease.release();
+  assert.ok(await locks.getLockInfo('k'));
+  await newer.release();
+});
+
+test('local reentry on an expired lease logs an abnormal warning', async () => {
+  const warnings: string[] = [];
+  const logger = { warn: (m: string) => { warnings.push(m); }, error() {} };
+  const locks = new LockManager(new MemoryStore(), { ttlMs: 20, logger });
+  await locks.runInContext('ctx', async () => {
+    // eslint-disable-next-line @drlock/require-release -- intentional test violation: exercises raw lease lifecycle
+    await locks.acquire('k');
+    const until = Date.now() + 40;
+    while (Date.now() < until) { /* block the event loop so the watchdog cannot fire */ }
+    // eslint-disable-next-line @drlock/require-release -- intentional test violation: exercises raw lease lifecycle
+    const lease = await locks.acquire('k');
+    await lease.release();
+  });
+  assert.ok(warnings.some((w) => w.includes('expired before reentry')));
+});
+
+test('a local reentry after lease expiry goes back to the store', async () => {
+  const logger = { warn() {}, error() {} };
+  const locks = new LockManager(new MemoryStore(), { ttlMs: 20, logger });
+  const [firstExpiry, second, secondExpiry] = await locks.runInContext('ctx', async () => {
+    // eslint-disable-next-line @drlock/require-release -- intentional test violation: exercises raw lease lifecycle
+    const first = await locks.acquire('k');
+    const firstExpiry = (await locks.getLockInfo('k'))!.expiresAt;
+    await new Promise((r) => setTimeout(r, 40));
+    // eslint-disable-next-line @drlock/require-release -- intentional test violation: exercises raw lease lifecycle
+    const second = await locks.acquire('k');
+    const secondExpiry = (await locks.getLockInfo('k'))!.expiresAt;
+    return [firstExpiry, second, secondExpiry] as const;
+  });
+  assert.ok(secondExpiry > firstExpiry);
+  await second.release();
+});
+
+test('duration re-check warns when nested acquire requests a longer TTL', async () => {
+  const warnings: string[] = [];
+  const logger = { warn: (m: string) => { warnings.push(m); }, error() {} };
+  const locks = new LockManager(new MemoryStore(), { ttlMs: 100, logger });
+  await locks.runLocked('k', async () => {
+    await locks.runLocked('k', { ttlMs: 500 }, async () => {});
+  });
+  assert.ok(warnings.some((w) => w.includes('longer TTL')));
+});
+
+test('duration re-check warns when a join (another worker) requests a longer TTL', async () => {
+  const warnings: string[] = [];
+  const logger = { warn: (m: string) => { warnings.push(m); }, error() {} };
+  const store = new MemoryStore();
+  const locks = new LockManager(store, { ttlMs: 100, logger });
+  const [first] = await store.acquire({ keys: ['k'], contextId: 'contextX', workerId: 'other-worker', ttlMs: 100 });
+  assert.ok(first);
+  const lease = await locks.runInContext('contextX', () => locks.acquire('k', { ttlMs: 500 }));
+  await lease.release();
+  assert.ok(warnings.some((w) => w.includes('longer TTL')));
+});
+
+test('watchdog releases an expired lock and logs an abnormal warning', async () => {
+  const warnings: string[] = [];
+  const logger = { warn: (m: string) => { warnings.push(m); }, error() {} };
+  const store = new MemoryStore();
+  const release = store.release.bind(store);
+  let releases = 0;
+  store.release = (opts) => {
+    releases++;
+    return release(opts);
+  };
+  const locks = new LockManager(store, { ttlMs: 20, logger });
+  // eslint-disable-next-line @drlock/require-release -- intentional test violation: exercises raw lease lifecycle
+  const lease = await locks.acquire('k');
+  await waitFor(() => warnings.some((w) => w.includes('ABNORMAL: lock')));
+  assert.equal(warnings.filter((w) => w.includes('ABNORMAL: lock')).length, 1);
+  assert.equal(releases, 1);
+  assert.equal(await locks.getLockInfo('k'), null);
+  await lease.release();
+  assert.equal(releases, 1);
+  assert.equal(warnings.filter((w) => w.includes('release of')).length, 0);
+});
+
+test('concurrent runLocked calls on one key never overlap (mutual exclusion)', async () => {
+  const locks = makeLocks();
+  let active = 0;
+  let maxActive = 0;
+  const task = async () => {
+    await locks.runLocked('k', async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((r) => setTimeout(r, 10));
+      active -= 1;
+    });
+  };
+  await Promise.all(Array.from({ length: 5 }, task));
+  assert.equal(maxActive, 1);
+});
+
+test('multilock dedupes repeated keys', async () => {
+  const locks = makeLocks();
+  await locks.runLocked(['a', 'a', 'a'], async () => {
+    assert.equal((await locks.getLockInfo('a'))!.acquiredInThisContext, true);
+  });
+  assert.equal(await locks.getLockInfo('a'), null);
+});
+
+test('multilock converges instead of deadlocking with reverse-order key sets', async () => {
+  const locks = makeLocks({ acquireTimeoutMs: 5000 });
+  const p1 = locks.runLocked(['a', 'b'], async () => { await new Promise((r) => setTimeout(r, 10)); });
+  const p2 = locks.runLocked(['b', 'a'], async () => { await new Promise((r) => setTimeout(r, 10)); });
+  await Promise.all([p1, p2]); // both succeed — release-and-retry is deadlock-free
+});
+
+test('runLocked releases all keys when the callback throws', async () => {
+  const locks = makeLocks();
+  await assert.rejects(locks.runLocked(['a', 'b'], async () => { throw new Error('boom'); }), /boom/);
+  assert.deepEqual(await locks.getLockInfoAll(), {});
+});
+
+test('non-overlapping key sets run concurrently, not serialized', async () => {
+  const locks = makeLocks();
+  const order: string[] = [];
+  const p1 = locks.runLocked(['a', 'b'], async () => {
+    await new Promise((r) => setTimeout(r, 30));
+    order.push('ab');
+  });
+  const p2 = locks.runLocked(['c', 'd'], async () => {
+    await new Promise((r) => setTimeout(r, 5));
+    order.push('cd');
+  });
+  await Promise.all([p1, p2]);
+  assert.deepEqual(order, ['cd', 'ab']); // p2 shares no keys and has a shorter delay
+});
+
+test('runLocked reenters a key acquired by a multilock in the same context', async () => {
+  const locks = makeLocks();
+  await locks.runInContext('ctx', async () => {
+    await locks.runLocked(['a', 'b'], async () => {
+      await locks.runLocked('a', async () => {
+        assert.equal((await locks.getLockInfo('a'))!.acquiredInThisContext, true);
+      });
+    });
+  });
+});
+
+

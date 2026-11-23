@@ -1,0 +1,25 @@
+{
+  "name": "@drlock/redis",
+  "version": "0.0.1",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "test": "node --experimental-strip-types --test test/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@drlock/core": "0.0.1"
+  },
+  "devDependencies": {
+    "ioredis": "^5.5.0",
+    "redis-memory-server": "^0.17.2"
+  },
+  "engines": {
+    "node": ">=22.6.0"
+  }
+}

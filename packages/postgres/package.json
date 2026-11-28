@@ -1,6 +1,6 @@
 {
   "name": "@drlock/postgres",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "description": "PostgreSQL store for @drlock/core",
   "type": "module",
   "main": "./dist/index.js",

@@ -1,5 +1,11 @@
 # drlock
 
+[![CI](https://github.com/dgolovin-dev/drlock/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/dgolovin-dev/drlock/actions/workflows/ci.yml)
+[![npm version](https://img.shields.io/npm/v/@drlock/core.svg)](https://www.npmjs.com/package/@drlock/core)
+[![npm downloads](https://img.shields.io/npm/dm/@drlock/core.svg)](https://www.npmjs.com/package/@drlock/core)
+[![license](https://img.shields.io/npm/l/@drlock/core.svg)](https://github.com/dgolovin-dev/drlock/blob/main/LICENSE)
+[![node](https://img.shields.io/node/v/@drlock/core.svg)](https://www.npmjs.com/package/@drlock/core)
+
 Distributed reentrant locks for Node.js. Reentrancy follows a logical **context
 id** across processes, not just the current call stack.
 
@@ -86,7 +92,7 @@ pool/listener instead of adding a separate Redis dependency.
 
 ## Install
 
-From npm:
+From npm — [`@drlock/core`](https://www.npmjs.com/package/@drlock/core), [`@drlock/redis`](https://www.npmjs.com/package/@drlock/redis), [`@drlock/postgres`](https://www.npmjs.com/package/@drlock/postgres), [`@drlock/eslint-plugin`](https://www.npmjs.com/package/@drlock/eslint-plugin):
 
 ```sh
 # Redis

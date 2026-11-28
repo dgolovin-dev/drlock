@@ -20,12 +20,13 @@ export interface LockManagerApi {
   runInNewContext(fn: () => void | Promise<void>, onError?: (error: unknown) => void): void;
 
   /**
-   * Acquire, run `fn` in the lock context, release.
+   * Acquire, run `fn` in the lock context, release. `expirySignal` aborts if
+   * the lease expires before release.
    * @throws {LockAcquireTimeoutError} acquire deadline exceeded.
    * @throws {LockAbortError} aborted while waiting.
    */
-  runLocked<T>(keys: Key | Key[], fn: () => Promise<T> | T): Promise<T>;
-  runLocked<T>(keys: Key | Key[], opts: AcquireOptions, fn: () => Promise<T> | T): Promise<T>;
+  runLocked<T>(keys: Key | Key[], fn: (expirySignal: AbortSignal) => Promise<T> | T): Promise<T>;
+  runLocked<T>(keys: Key | Key[], opts: AcquireOptions, fn: (expirySignal: AbortSignal) => Promise<T> | T): Promise<T>;
 
   /**
    * Acquire and return a lease. Call inside a context; outside one, each call
@@ -35,7 +36,7 @@ export interface LockManagerApi {
    */
   acquire(keys: Key | Key[], opts?: AcquireOptions): Promise<Lease>;
 
-  /** Non-blocking acquire: `Lease` or `undefined`; timeout also resolves `undefined`. */
+  /** Non-blocking acquire: `Lease`, or `undefined` when busy. Store errors/timeouts can still throw. */
   tryAcquire(keys: Key | Key[], opts?: AcquireOptions): Promise<Lease | undefined>;
 
   /** Live lock info, or `null` when free. */
@@ -92,7 +93,7 @@ export interface CallSite {
 /** Duck-typed metrics reporter (Prometheus/OTel/etc.). */
 export interface MetricsReporter {
   acquired?(event: { key: string; contextId: string; workerId: string; waitMs: number; ttlMs: number; trace: Record<string, unknown> }): void;
-  released?(event: { key: string; contextId: string; workerId: string; durationMs: number; trace: Record<string, unknown> }): void;
+  released?(event: { key: string; contextId: string; workerId: string; durationMs: number; ttlMs: number; trace: Record<string, unknown> }): void;
   acquireFailed?(event: { key: string; contextId: string; workerId: string; reason: 'timeout' | 'error'; trace: Record<string, unknown> }): void;
 }
 
@@ -139,6 +140,11 @@ export interface StoreReleaseOptions {
   workerId: string;
 }
 
+export interface LockSubscription {
+  /** Resolves on release, reconnect, or `signal` abort. */
+  awakePromise: Promise<void>;
+}
+
 /**
  * Atomic storage over `{ contextId, workers }`. `workerId` is unique per
  * manager/process: re-acquire is idempotent, one release removes that worker.
@@ -151,12 +157,13 @@ export interface LockStore {
   release(opts: StoreReleaseOptions): Promise<ReleaseResult[]>;
 
   /**
-   * Wakeup hint: resolves on release, reconnect (redis/postgres), or `signal`
-   * abort; callers still re-check state. `signal` is required and unsubscribes.
-   * Without a wakeup backend, rejects with `LockSubscribeUnavailableError`
-   * (the manager falls back to polling).
+   * Registers a wakeup hint. The returned promise resolves when the
+   * subscription is active; `awakePromise` resolves on release, reconnect
+   * (redis/postgres), or `signal` abort. Callers still re-check state. `signal`
+   * is required and unsubscribes. Without a wakeup backend, rejects with
+   * `LockSubscribeUnavailableError` (the manager falls back to polling).
    */
-  subscribe(key: string, signal: AbortSignal): Promise<void>;
+  subscribe(key: string, signal: AbortSignal): Promise<LockSubscription>;
 
   /** Live state, or `null` when free (absent/expired). */
   getState(key: string): Promise<LockState | null>;

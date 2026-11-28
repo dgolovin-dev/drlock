@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { consoleLogger } from '@drlock/core';
 import { LockSubscribeUnavailableError } from '@drlock/core';
-import type { AcquireResult, LockState, Logger, ReleaseResult, StoreAcquireOptions, StoreReleaseOptions } from '@drlock/core';
+import type { AcquireResult, LockState, LockSubscription, Logger, ReleaseResult, StoreAcquireOptions, StoreReleaseOptions } from '@drlock/core';
 import type { PostgresStoreApi, PgListener, PgPool, PgQueryResult, PostgresStoreLogFields, PostgresStoreOptions } from './types.ts';
 
 /** Thrown by `validateSchema()` on a schema mismatch. */
@@ -387,7 +387,7 @@ export class PostgresStore implements PostgresStoreApi {
     return res.rows.map((r) => String(r.lock_key));
   }
 
-  async subscribe(key: string, signal: AbortSignal): Promise<void> {
+  async subscribe(key: string, signal: AbortSignal): Promise<LockSubscription> {
     if (!this.listener) {
       throw new LockSubscribeUnavailableError('PostgresStore.subscribe() is unavailable: no listener is configured');
     }
@@ -406,7 +406,7 @@ export class PostgresStore implements PostgresStoreApi {
       }
     }
 
-    const promise = new Promise<void>((resolve) => {
+    const awakePromise = new Promise<void>((resolve) => {
       const onReleased = () => { cleanup(); resolve(); };
       const onAbort = () => { cleanup(); resolve(); };
       const cleanup = () => {
@@ -432,7 +432,7 @@ export class PostgresStore implements PostgresStoreApi {
     // Register the resolver before LISTEN so a racing event is not lost.
     if (isNew) await this.withRetry(() => this.listener!.query(`LISTEN ${channel}`));
 
-    return promise;
+    return { awakePromise };
   }
 
   async close(): Promise<void> {

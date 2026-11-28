@@ -2,9 +2,23 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LockManager, LockAbortError, LockAcquireTimeoutError, LockReleaseError, LockManagerClosedError, LockSubscribeUnavailableError } from '../src/lock-manager.ts';
 import { MemoryStore } from '../src/memory.ts';
+import type { LockSubscription } from '../src/types.ts';
 
 function makeLocks(opts: Record<string, unknown> = {}): LockManager {
   return new LockManager(new MemoryStore(), { ttlMs: 1000, acquireTimeoutMs: 2000, ...opts });
+}
+
+class DelayedSubscribeStore extends MemoryStore {
+  subscribeStarted = false;
+
+  override subscribe(key: string, signal: AbortSignal): Promise<LockSubscription> {
+    this.subscribeStarted = true;
+    return new Promise((resolve) => {
+      setTimeout(() => {
+        void super.subscribe(key, signal).then(resolve);
+      }, 25);
+    });
+  }
 }
 
 async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 1000): Promise<void> {
@@ -187,6 +201,17 @@ test('waitAllReleased resolves with a warning on timeout', async () => {
   await locks.close();
 });
 
+test('waiting rechecks state after the wakeup subscription is active', async () => {
+  const store = new DelayedSubscribeStore();
+  const locks = new LockManager(store, { ttlMs: 1000, acquireTimeoutMs: 1000, pollIntervalMs: 10_000 });
+  const holder = await locks.runInContext('holder', () => locks.acquire('k'));
+  const waiting = locks.runInContext('waiter', () => locks.acquire('k', { acquireTimeoutMs: 500 }));
+  await waitFor(() => store.subscribeStarted);
+  await holder.release();
+  const lease = await waiting;
+  await lease.release();
+});
+
 test('acquire falls back to polling when subscribe is unavailable', async () => {
   const errors: string[] = [];
   const logger = { warn() {}, error: (m: string) => { errors.push(m); } };
@@ -285,24 +310,35 @@ test('double release with throw rejects with LockReleaseError', async () => {
   await assert.rejects(lease.release('throw'), LockReleaseError);
 });
 
-test('double release is a no-op', async () => {
-  const locks = makeLocks();
-  // eslint-disable-next-line @drlock/require-release -- intentional test violation: exercises raw lease lifecycle
-  const lease = await locks.acquire('k');
+test('double release warns and is a no-op', async () => {
+  const warnings: string[] = [];
+  const locks = makeLocks({ logger: { warn: (m: string) => { warnings.push(m); }, error() {} } });
+  const lease = await locks.runInContext('ctx', () => locks.acquire('k'));
   await lease.release();
   await lease.release();
   assert.equal(await locks.getLockInfo('k'), null);
+  assert.ok(warnings.some((w) => w.includes('already released')));
 });
 
-test('a stale lease does not release a newer holder', async () => {
-  const logger = { warn() {}, error() {} };
+test('double release with ignore is silent', async () => {
+  const warnings: string[] = [];
+  const locks = makeLocks({ logger: { warn: (m: string) => { warnings.push(m); }, error() {} } });
+  const lease = await locks.runInContext('ctx', () => locks.acquire('k'));
+  await lease.release();
+  await lease.release('ignore');
+  assert.equal(warnings.length, 0);
+});
+
+test('a stale lease does not release a newer holder in the same context', async () => {
+  const warnings: string[] = [];
+  const logger = { warn: (m: string) => { warnings.push(m); }, error() {} };
   const locks = makeLocks({ ttlMs: 10, logger });
-  // eslint-disable-next-line @drlock/require-release -- intentional test violation: exercises raw lease lifecycle
-  const lease = await locks.acquire('k');
-  await new Promise((r) => setTimeout(r, 20));
-  const newer = await locks.runInContext('other', () => locks.acquire('k')); // steals after expiry
+  const lease = await locks.runInContext('ctx', () => locks.acquire('k'));
+  await waitFor(async () => (await locks.getLockInfo('k')) === null);
+  const newer = await locks.runInContext('ctx', () => locks.acquire('k'));
   await lease.release();
   assert.ok(await locks.getLockInfo('k'));
+  assert.ok(warnings.some((w) => w.includes('stale')));
   await newer.release();
 });
 
@@ -361,6 +397,34 @@ test('duration re-check warns when a join (another worker) requests a longer TTL
   assert.ok(warnings.some((w) => w.includes('longer TTL')));
 });
 
+test('lease expirySignal aborts when the lease expires', async () => {
+  const locks = makeLocks({ ttlMs: 10, logger: { warn() {}, error() {} } });
+  const lease = await locks.runInContext('ctx', () => locks.acquire('k'));
+  assert.equal(lease.expirySignal.aborted, false);
+  await waitFor(() => lease.expirySignal.aborted);
+  assert.equal(lease.expirySignal.aborted, true);
+});
+
+test('multilock expirySignal aborts when any acquired key expires', async () => {
+  const locks = makeLocks({ ttlMs: 10, logger: { warn() {}, error() {} } });
+  const lease = await locks.runInContext('ctx', () => locks.acquire(['a', 'b']));
+  await waitFor(() => lease.expirySignal.aborted);
+  assert.equal(lease.expirySignal.aborted, true);
+});
+
+test('runLocked passes an expirySignal that aborts on lease expiry', async () => {
+  const locks = makeLocks({ ttlMs: 10, logger: { warn() {}, error() {} } });
+  let signal: AbortSignal | undefined;
+  await locks.runLocked('k', async (expirySignal) => {
+    signal = expirySignal;
+    await new Promise<void>((resolve) => {
+      if (expirySignal.aborted) resolve();
+      else expirySignal.addEventListener('abort', () => resolve(), { once: true });
+    });
+  });
+  assert.ok(signal?.aborted);
+});
+
 test('watchdog releases an expired lock and logs an abnormal warning', async () => {
   const warnings: string[] = [];
   const logger = { warn: (m: string) => { warnings.push(m); }, error() {} };
@@ -380,7 +444,7 @@ test('watchdog releases an expired lock and logs an abnormal warning', async () 
   assert.equal(await locks.getLockInfo('k'), null);
   await lease.release();
   assert.equal(releases, 1);
-  assert.equal(warnings.filter((w) => w.includes('release of')).length, 0);
+  assert.equal(warnings.filter((w) => w.includes('stale')).length, 1);
 });
 
 test('concurrent runLocked calls on one key never overlap (mutual exclusion)', async () => {

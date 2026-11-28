@@ -1,4 +1,4 @@
-import type { AcquireResult, LockState, LockStore, ReleaseResult, StoreAcquireOptions, StoreReleaseOptions } from './types.ts';
+import type { AcquireResult, LockState, LockStore, LockSubscription, ReleaseResult, StoreAcquireOptions, StoreReleaseOptions } from './types.ts';
 
 type Record = {
   contextId: string | null;
@@ -58,26 +58,29 @@ export class MemoryStore implements LockStore {
     return 'ok';
   }
 
-  subscribe(key: string, signal: AbortSignal): Promise<void> {
-    return new Promise<void>((resolve) => {
-      let set = this.listeners.get(key);
-      if (!set) {
-        set = new Set();
-        this.listeners.set(key, set);
-      }
+  async subscribe(key: string, signal: AbortSignal): Promise<LockSubscription> {
+    let resolveAwake!: () => void;
+    const awakePromise = new Promise<void>((resolve) => { resolveAwake = resolve; });
 
-      const onReleased = () => { cleanup(); resolve(); };
-      const onAbort = () => { cleanup(); resolve(); };
-      const cleanup = () => {
-        set.delete(onReleased);
-        if (set.size === 0) this.listeners.delete(key);
-        signal.removeEventListener('abort', onAbort);
-      };
+    let set = this.listeners.get(key);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(key, set);
+    }
 
-      set.add(onReleased);
-      if (signal.aborted) onAbort();
-      else signal.addEventListener('abort', onAbort, { once: true });
-    });
+    const onReleased = () => { cleanup(); resolveAwake(); };
+    const onAbort = () => { cleanup(); resolveAwake(); };
+    const cleanup = () => {
+      set.delete(onReleased);
+      if (set.size === 0) this.listeners.delete(key);
+      signal.removeEventListener('abort', onAbort);
+    };
+
+    set.add(onReleased);
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+
+    return { awakePromise };
   }
 
   getState(key: string): Promise<LockState | null> {

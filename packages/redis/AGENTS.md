@@ -6,7 +6,8 @@ Wakeup is Pub/Sub. Reentrancy (same context id, possibly from other processes) i
 the `workers` array of worker ids. Release removes only the caller's own worker
 entry.
 
-Setup and usage: see [`README.md`](README.md). Full design: root `PLAN.md`.
+Setup and usage: see [`README.md`](README.md). Full design:
+[`docs/architecture.md`](../../docs/architecture.md).
 
 ## Public API
 
@@ -42,7 +43,8 @@ directly.
   `SET ... PX <PTTL>`.
 - Expiry is the Redis key TTL: fresh locks use `SET ... PX`, updates re-arm with
   `SET ... PX <PTTL>`. `expiresAt` is derived from `PTTL`.
-- `subscribe(key, signal)` requires an `AbortSignal` (also the unsubscribe); it
+- `subscribe(key, signal)` requires an `AbortSignal` (also the unsubscribe) and
+  resolves once `SUBSCRIBE` is active; its `awakePromise` is the wakeup. It
   resolves on next release, on reconnect, or on abort; waiters must re-check
   state. Polling (`pollIntervalMs` in `LockManager`) is the correctness net.
   Without a `subscriber`, acquisition effectively polls and `subscribe()` throws

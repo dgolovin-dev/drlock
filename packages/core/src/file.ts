@@ -3,7 +3,7 @@ import { watch } from 'node:fs';
 import { mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { consoleLogger } from './logger.ts';
-import type { AcquireResult, FileStoreLogFields, LockState, LockStore, Logger, ReleaseResult, StoreAcquireOptions, StoreReleaseOptions } from './types.ts';
+import type { AcquireResult, FileStoreLogFields, LockState, LockStore, LockSubscription, Logger, ReleaseResult, StoreAcquireOptions, StoreReleaseOptions } from './types.ts';
 
 type FileRecord = { contextId: string; workers: string[]; expiresAt: number; ttlMs: number };
 
@@ -144,28 +144,31 @@ export class FileStore implements LockStore {
     });
   }
 
-  async subscribe(key: string, signal: AbortSignal): Promise<void> {
+  async subscribe(key: string, signal: AbortSignal): Promise<LockSubscription> {
     await mkdir(this.dir, { recursive: true });
-    return new Promise<void>((resolve) => {
-      let set = this.listeners.get(key);
-      if (!set) {
-        set = new Set();
-        this.listeners.set(key, set);
-        this.ensureWatcher();
-      }
+    let resolveAwake!: () => void;
+    const awakePromise = new Promise<void>((resolve) => { resolveAwake = resolve; });
 
-      const onReleased = () => { cleanup(); resolve(); };
-      const onAbort = () => { cleanup(); resolve(); };
-      const cleanup = () => {
-        set.delete(onReleased);
-        if (set.size === 0) this.listeners.delete(key);
-        signal.removeEventListener('abort', onAbort);
-      };
+    let set = this.listeners.get(key);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(key, set);
+      this.ensureWatcher();
+    }
 
-      set.add(onReleased);
-      if (signal.aborted) onAbort();
-      else signal.addEventListener('abort', onAbort, { once: true });
-    });
+    const onReleased = () => { cleanup(); resolveAwake(); };
+    const onAbort = () => { cleanup(); resolveAwake(); };
+    const cleanup = () => {
+      set.delete(onReleased);
+      if (set.size === 0) this.listeners.delete(key);
+      signal.removeEventListener('abort', onAbort);
+    };
+
+    set.add(onReleased);
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+
+    return { awakePromise };
   }
 
   async getState(key: string): Promise<LockState | null> {

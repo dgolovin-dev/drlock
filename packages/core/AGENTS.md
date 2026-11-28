@@ -2,8 +2,8 @@
 
 Core lock manager, contexts, lease, store contract, and the built-in
 `MemoryStore`/`FileStore`. Distributed drivers live in `@drlock/redis` and
-`@drlock/postgres`. Read root [`PLAN.md`](../../PLAN.md) first; usage is in
-[`README.md`](README.md).
+`@drlock/postgres`. Read root [`docs/architecture.md`](../../docs/architecture.md)
+first; usage is in [`README.md`](README.md).
 
 ## Layout
 
@@ -34,13 +34,18 @@ relative imports with `.ts`, `node:test` + `node:assert/strict`, no build step.
 - `release` removes only the caller's worker under the row/file/Lua lock:
   missing record ⇒ `'notFound'`; wrong context/worker ⇒ `'notOwner'`.
 - `getState()` returns `null` when free. `subscribe(key, signal)` requires an
-  `AbortSignal` (used as unsubscribe) and is a **hint**; the manager
-  re-checks state and polls (`pollIntervalMs`) as the correctness net.
+  `AbortSignal` (used as unsubscribe) and returns `{ awakePromise }`; awaiting it
+  means the registration is active, while `awakePromise` resolves on
+  release/reconnect/abort. It is a **hint**; the manager re-checks state and
+  polls (`pollIntervalMs`) as the correctness net.
 - TTL is never prolonged. The watchdog is always on: at the lease deadline it
-  logs an abnormal warning, best-effort releases the store record, unlinks the
-  local entry, and invalidates that lease generation.
-- TTL locks are best-effort after an overrun; the watchdog cannot stop a paused
-  holder. Strict protection needs resource-side fencing/version checks (CAS).
+  aborts `lease.expirySignal` (cooperative, not preemptive), logs an abnormal
+  warning, best-effort releases the store record, and unlinks the local entry; a
+  later release from that lease is rejected by identity check (warn by default,
+  `'ignore'` silent, `'throw'` throws).
+- TTL locks are best-effort after an overrun; `expirySignal` is cooperative and
+  cannot stop a paused/synchronous holder. Strict protection needs resource-side
+  fencing/version checks (CAS).
 - Store-level acquire is idempotent per `(contextId, workerId)`: one manager per
   process with a unique auto-generated `workerId`, so a worker appears once.
 - Local reentrancy counting (`this.locks[].count`) lives in `LockManager`; the
@@ -67,7 +72,8 @@ relative imports with `.ts`, `node:test` + `node:assert/strict`, no build step.
   once `close()` starts, including in-flight store results): try every key non-blockingly, release partial
   results on failure, then either wait/retry, resolve `undefined`
   (`tryAcquire`), or throw timeout/abort.
-- Waiting uses `store.subscribe()` plus a poll interval; every wakeup re-checks
+- Waiting awaits `store.subscribe()` readiness, re-checks state after that and on
+  every wakeup, and keeps a poll interval as the correctness net.
   `getState()`.
 - Release loops over local counts, calls the store once per key when the local
   hold reaches zero, maps results, logs non-owner (or throws with
@@ -89,7 +95,8 @@ relative imports with `.ts`, `node:test` + `node:assert/strict`, no build step.
 reporter none. Per-call: `ttlMs`, `acquireTimeoutMs`, `abortSignal`, `trace`.
 
 `workerId` is not configurable: generated per manager to enforce the unique-holder
-contract. Metrics/log entries still expose it.
+contract. Metrics events expose it; manager log fields do not include it by
+default.
 
 ## Built-in stores
 
@@ -117,8 +124,9 @@ round-trips). This is a store contract detail callers need to know.
 `Logger<ManagerLogFields>` has `warn`/`error` only; fields include `key`,
 `contextId`, `err`, `trace`, `expiresAt`, `now`. `MetricsReporter` is duck-typed:
 `acquired`, `released`, `acquireFailed` (event objects with `workerId`, timing,
-trace). Trace is captured at acquisition and reused for release. Keep comments
-sparse and about *why*; match surrounding style.
+trace; `released.ttlMs` supports the `durationTTL` metric). Trace is captured at
+acquisition and reused for release. Keep comments sparse and about *why*; match
+surrounding style.
 
 ## Tests
 

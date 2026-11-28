@@ -6,6 +6,8 @@ helper function.
 
 ## Install
 
+Not published to npm yet. The commands below are the planned release layout.
+
 ```sh
 npm i @drlock/core @drlock/postgres pg
 ```
@@ -82,6 +84,11 @@ rows, so in-flight locks are lost — run it before serving traffic.
   takes TTL in and returns remaining TTL, never absolute client time. Client clock
   skew therefore does not affect lock validity; JS turns the remaining TTL into
   `expiresAt` for the manager.
+- Multi-key acquire sorts keys and runs in one transaction, so row locks are
+  taken in a deterministic order and reverse-order deadlocks are avoided. This is
+  a Postgres implementation choice, not part of the `LockStore` contract:
+  per-key transactions, conditional upserts, or `NOWAIT`/`SKIP LOCKED` are
+  possible with different round-trip/partial-cleanup trade-offs.
 - `acquire`/`release` require **READ COMMITTED** (PostgreSQL treats `READ
   UNCOMMITTED` as equivalent). Stricter levels raise SQLSTATE `0A000`. With
   `isolationLevel: null` the pool/session default is used as-is, so it must already
@@ -99,7 +106,9 @@ rows, so in-flight locks are lost — run it before serving traffic.
   prevents SQL injection through config).
 - NOTIFY channel per key: `<channelPrefix>_<sha256(key) first 32 hex chars>`.
 - `subscribe(key, signal)` requires an `AbortSignal` (also the unsubscribe).
-  Without `listener`, it throws `LockSubscribeUnavailableError` immediately;
+  Awaiting it means `LISTEN` is active; its `awakePromise` resolves on
+  release/reconnect/abort. Without `listener`, it throws
+  `LockSubscribeUnavailableError` immediately;
   `LockManager` treats it as polling-only mode.
 - Connections are injected and never closed by the store; sharing instrumented
   clients is fine. Always configure Postgres timeouts (`statement_timeout` /
@@ -108,10 +117,12 @@ rows, so in-flight locks are lost — run it before serving traffic.
 - The setup uses `ReconnectingPgListener`: raw `pg.Client` does not auto-reconnect,
   and a dropped LISTEN connection is normal in production. Without a reconnect
   hook, correctness falls back to polling; `ReconnectingPgListener` reconnects
-  with backoff and wakes waiters.
+  with backoff and wakes waiters. Reconnect is tested at store level; the shared
+  cross-worker suite does not inject a reconnect proxy.
 - There is no TTL renewal by design — pass a sufficient `ttlMs` up front.
 - Release deletes the lock row when the last worker leaves; call `sweep()`
-  periodically to drop expired/orphan rows.
+  periodically to drop expired/orphan rows. `sweep()` is maintenance, not a
+  correctness requirement: acquire ignores/replaces expired rows without it.
 - Transient driver errors (`ECONNRESET`, `57P03`, deadlock `40P01`, ...) are retried:
   `maxAttempts` (default 3), `retryDelayMs` (default 50, exponential). Retries are
   at-least-once, so an ambiguous drop can re-apply a query.

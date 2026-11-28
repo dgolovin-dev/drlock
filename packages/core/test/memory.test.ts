@@ -81,20 +81,20 @@ test('stale release after expiry is notOwner', async () => {
 test('subscribe resolves on release', async () => {
   const s = new MemoryStore();
   const ac = new AbortController();
-  const released = s.subscribe('k', ac.signal);
+  const { awakePromise } = await s.subscribe('k', ac.signal);
   const [a] = await s.acquire({ keys: ['k'], contextId: 'context', workerId: 'h1', ttlMs: 1000 });
   expectAcquired(a);
   const [rel] = await s.release({ keys: ['k'], contextId: 'context', workerId: 'h1' });
   assert.equal(rel, 'ok');
-  await released;
+  await awakePromise;
 });
 
 test('subscribe resolves on abort', async () => {
   const s = new MemoryStore();
   const ac = new AbortController();
-  const released = s.subscribe('k', ac.signal);
+  const { awakePromise } = await s.subscribe('k', ac.signal);
   ac.abort();
-  await released;
+  await awakePromise;
 });
 
 test('list returns only currently acquired keys', async () => {

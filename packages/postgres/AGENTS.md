@@ -6,7 +6,8 @@ locks. Wakeup is `LISTEN/NOTIFY`. Reentrancy (same context id, possibly from oth
 processes) is a JSONB array of worker ids; release removes only the caller's own
 worker entry.
 
-Setup and usage: see [`README.md`](README.md). Full design: root `PLAN.md`.
+Setup and usage: see [`README.md`](README.md). Full design:
+[`docs/architecture.md`](../../docs/architecture.md).
 
 ## Public API
 
@@ -56,7 +57,8 @@ reconnects with backoff and drives `onReconnect`. Typical use is
   the worker ids (`workers: string[]`).
 - Release **deletes the row** when the last worker leaves. `sweep()` removes
   expired/orphan rows.
-- `subscribe(key, signal)` requires an `AbortSignal` (also the unsubscribe); it
+- `subscribe(key, signal)` requires an `AbortSignal` (also the unsubscribe) and
+  resolves once `LISTEN` is active; its `awakePromise` is the wakeup. It
   resolves on next release, on reconnect, or on abort — a hint;
   waiters must re-check state. Polling (`pollIntervalMs` in `LockManager`) is the
   correctness net. Without a `listener`, `subscribe()` throws

@@ -18,6 +18,7 @@ export type {
   LockInfo,
   LockManagerOptions,
   LockStore,
+  LockSubscription,
   StoreAcquireOptions,
   StoreReleaseOptions,
   AcquireResult,

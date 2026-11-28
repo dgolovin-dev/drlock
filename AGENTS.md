@@ -9,9 +9,10 @@ lock-manager + swappable lock stores. The headline idea: the lock context is a
 shareable logical id (AsyncLocalStorage), so reentrancy works **across processes**,
 not just per thread.
 
-Read `PLAN.md` first — design source of truth (features, rejected ideas, storage
-contract). `COMPARISON.md` is the feature matrix vs prior art; `REVIEW.md` records
-the current audit status and residual limits. Keep docs in sync with code.
+Read [`docs/architecture.md`](docs/architecture.md) first — public design (features,
+rejected ideas, storage contract). A local gitignored `PLAN.md` may hold deeper
+notes; `docs/comparison.md` is the feature matrix vs prior art. Keep docs in sync
+with code.
 
 ## Layout
 
@@ -52,7 +53,7 @@ Tests run against embedded real binaries (`redis-memory-server`,
 - ESLint plugin is plain ESM JS (`// @ts-check`) so ESLint can import it without
   a loader/build; keep it that way.
 - Repo lint uses `eslint.config.js` with Babel's TypeScript parser (the
-  typescript-eslint parser rejects TS 7). The `require-release` rule is scoped to
+  typescript-eslint parser rejects TS 7). The `require-release` rule applies to
   manager-like receivers (`locks`, `lockManager`, `manager`) so raw
   `LockStore.acquire()` calls are not flagged.
 - `node:test` + `node:assert/strict` only; no test framework.

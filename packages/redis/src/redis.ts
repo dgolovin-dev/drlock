@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { consoleLogger } from '@drlock/core';
 import { LockSubscribeUnavailableError } from '@drlock/core';
-import type { AcquireResult, LockState, LockStore, Logger, ReleaseResult, StoreAcquireOptions, StoreReleaseOptions } from '@drlock/core';
+import type { AcquireResult, LockState, LockStore, LockSubscription, Logger, ReleaseResult, StoreAcquireOptions, StoreReleaseOptions } from '@drlock/core';
 import type { RedisCommandClient, RedisPipeline, RedisStoreLogFields, RedisStoreOptions, RedisSubscriber } from './types.ts';
 
 const DEFAULT_MAX_ATTEMPTS = 3;
@@ -223,7 +223,7 @@ export class RedisStore implements LockStore {
     return raw.map((k) => String(k).slice(prefix.length));
   }
 
-  async subscribe(key: string, signal: AbortSignal): Promise<void> {
+  async subscribe(key: string, signal: AbortSignal): Promise<LockSubscription> {
     if (!this.subscriber) {
       throw new LockSubscribeUnavailableError('RedisStore.subscribe() is unavailable: no subscriber is configured');
     }
@@ -242,7 +242,7 @@ export class RedisStore implements LockStore {
       }
     }
 
-    const promise = new Promise<void>((resolve) => {
+    const awakePromise = new Promise<void>((resolve) => {
       const onReleased = () => { cleanup(); resolve(); };
       const onAbort = () => { cleanup(); resolve(); };
       const cleanup = () => {
@@ -267,7 +267,7 @@ export class RedisStore implements LockStore {
     // Register the resolver before SUBSCRIBE so a racing event is not lost.
     if (isNew) await this.withRetry(() => this.subscriber!.subscribe(channel));
 
-    return promise;
+    return { awakePromise };
   }
 
   async close(): Promise<void> {

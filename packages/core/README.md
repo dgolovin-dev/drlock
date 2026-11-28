@@ -8,6 +8,8 @@ backends.
 
 ## Install
 
+Not published to npm yet. The commands below are the planned release layout.
+
 ```sh
 npm i @drlock/core
 # distributed stores:
@@ -15,7 +17,9 @@ npm i @drlock/redis ioredis
 npm i @drlock/postgres pg
 ```
 
-Requires Node 22.6+ (native strippable TypeScript, no build step).
+The repository sources run directly on Node 22.6+. Published packages cannot rely
+on that alone: Node refuses to type-strip `.ts` files under `node_modules`, so npm
+packaging still needs JS output or a TypeScript loader.
 
 ## Quick start
 
@@ -34,7 +38,10 @@ await locks.runLocked('invoice:42', async () => {
 await locks.close();
 ```
 
-`FileStore` works across processes on one host (workers sharing a filesystem).
+`FileStore` is tested across processes on one host (workers sharing a local
+filesystem). NFS and mounted object stores are untested: semantics for atomic
+rename, exclusive create, mtime, and watchers vary, so some may work and some
+will not.
 For other machines use `new RedisStore(...)` / `new PostgresStore(...)` from the
 driver packages.
 
@@ -43,7 +50,7 @@ driver packages.
 | Store | Use when |
 |---|---|
 | `MemoryStore` | Tests and local dev only. State is process-local; it does not coordinate other processes. |
-| `FileStore` | Multiple workers/processes on **one host** sharing a filesystem (node cluster, PM2, containers with a shared volume). Not for multiple machines. |
+| `FileStore` | Multiple processes sharing a **local filesystem on one host** (node cluster, PM2, containers with a shared volume). NFS/object-store mounts are untested and not guaranteed. |
 | `@drlock/redis` | Distributed/multi-host environment — the preferred production option (fast, Pub/Sub wakeup, Lua atomicity). |
 | `@drlock/postgres` | Distributed environment where Postgres is already in the stack and you do not want to add Redis. Same guarantees via row locks + LISTEN/NOTIFY. |
 
@@ -65,29 +72,39 @@ Details:
 
 All stores follow the same contract: atomic per call, results in input order,
 release removes the caller's worker (notOwner/notFound otherwise), delete on release,
-`getState()` returns `null` when free, `subscribe(key, signal)` requires an
-`AbortSignal` (it is also the unsubscribe) and is only a wakeup hint.
+`getState()` returns `null` when free. `subscribe(key, signal)` requires an
+`AbortSignal` (it is also the unsubscribe) and returns a `LockSubscription`:
+await it to know the wakeup registration is active, then observe
+`awakePromise` (release/reconnect/abort). It remains only a hint; re-check state.
 Redis/Postgres retry transient driver errors (at-least-once).
 
 
 ## Contexts and reentrancy
 
 - `runLocked(keys, fn)` / `runLocked(keys, opts, fn)` acquires, runs `fn` inside a
-  lock context, and releases in `finally`.
+  lock context, and releases in `finally`. `fn` receives the lease's
+  `expirySignal`, which aborts if the lease expires before release. It establishes
+  a lock context (reusing the active one if present); wrap it in
+  `runInContext(id, ...)` only when you need to join a specific shared context id.
 - `runInContext(id, fn)` runs `fn` as that context (or `runInContext(fn)` for the
   current/fresh context). Reuse an `id` in another process
   to **join** the same logical holder (same context, different worker).
 - `runInNewContext(fn, onError?)` starts a fire-and-forget task in a fresh
   context; it does not join the caller's locks.
+- Prefer acquiring the complete key set in one `runLocked(keys)` /
+  `acquire(keys)` call. Sequential acquisitions reintroduce hold-and-wait and
+  can deadlock; all-or-nothing releases partial results and retries.
 - Nested `acquire`/`runLocked` for the same key and context reenter via an
   in-memory counter — the store is only touched at the 0↔1 hold boundary.
 - One process = one `LockManager`; each manager owns a unique auto-generated
   `workerId` used for store-level holder ids. Do not share a manager or its id.
 
-Manual leases **must be acquired inside a lock context**: `runInContext`,
-`runLocked`, or a request middleware that wraps handling in `runInContext`.
-Otherwise every `acquire()` mints a fresh context id, so calls contend instead
-of reentering and are not treated as one logical holder (the manager warns).
+Manual leases **must be acquired inside a lock context**: use `runInContext` or
+a request middleware that wraps handling in `runInContext`. Without one, every
+`acquire()` mints a fresh context id, so calls contend instead of reentering and
+are not treated as one logical holder (the manager warns). `runLocked` reuses the
+active context when there is one and creates one otherwise; wrap it explicitly
+only to set a shared context id.
 
 ```ts
 await locks.runInContext(`request:${requestId}`, async () => {
@@ -109,7 +126,7 @@ lock is busy. Same context requirement applies.
 |---|---|
 | `runLocked(keys, fn)` / `runLocked(keys, opts, fn)` | Acquire + run + release. |
 | `acquire(keys, opts?)` | Returns a `Lease`; throws on timeout/abort. |
-| `tryAcquire(keys, opts?)` | `Lease` or `undefined` immediately. |
+| `tryAcquire(keys, opts?)` | `Lease` or `undefined` when busy, without waiting for availability. Store errors/timeouts can still throw. |
 | `runInContext(id, fn)` / `runInContext(fn)` | Run as a given/current context. |
 | `runInNewContext(fn, onError?)` | Fire-and-forget fresh context. |
 | `getLockInfo(key)` | Live `LockInfo` or `null` when free. |
@@ -117,8 +134,15 @@ lock is busy. Same context requirement applies.
 | `waitAllReleased(timeoutMs?)` | Resolves when this process holds nothing; optional timeout warns and returns. |
 | `close(timeoutMs?)` | Force-releases local locks (best effort), clears state/timers, closes the store; optional bounded shutdown. |
 
-`Lease`: `release(onNotOwner?)`, `remainingMs`, `expiresAt`,
+`Lease`: `release(onNotOwner?)`, `remainingMs`, `expiresAt`, `expirySignal`,
 `[Symbol.asyncDispose]()`.
+
+`getLockInfoAll()` is `list()` plus a state read per key (N+1); use it for
+introspection, not hot paths.
+
+`expirySignal` aborts when the lease expires before release. It is cooperative:
+the watchdog still best-effort releases the store record, and code must observe
+the signal (pass it to fetch/queues or check it at await points).
 
 `LockInfo`: `contextId`, `workers`, `expiresAt`, `remainingMs`,
 `acquiredInThisContext`.
@@ -153,14 +177,17 @@ Timing values are validated in the constructor and per call; empty key lists are
   after the deadline is best-effort released. This cannot cancel the server
   operation, so **always configure driver timeouts** (Redis command/connect
   timeout; Postgres `statement_timeout`/`query_timeout`) as the primary bound.
-- TTL is never prolonged. Set a lease long enough for the critical section. A
-  watchdog always runs per acquired lock: if the lease deadline passes before
+- TTL is never prolonged, including by a join: a task must have a definite maximum
+  duration. Set a lease long enough for the critical section. A watchdog
+  always runs per acquired lock: if the lease deadline passes before
   release, it logs an abnormal warning, best-effort releases the store record,
-  and drops the local entry. A later `lease.release()` from the stale lease is a
-  no-op.
+  and drops the local entry. A later `lease.release()` from the stale lease warns
+  and does nothing by default (`'ignore'` is silent, `'throw'` raises
+  `LockReleaseError`).
 - TTL locks are best-effort against a paused/slow holder: the watchdog can only
-  detect the overrun after the deadline and cannot stop work already running. If
-  the resource must reject stale writers, add resource-side fencing/version
+  detect the overrun after the deadline. It aborts `expirySignal`, but only
+  cooperative code observes it and it cannot stop synchronous work already
+  running. If the resource must reject stale writers, add resource-side fencing/version
   checks (conditional update/CAS) — without them, a holder that overran its lease
   may still write.
 - Graceful shutdown: `await locks.waitAllReleased(timeoutMs?)` then `await locks.close()`.
@@ -179,7 +206,7 @@ Timing values are validated in the constructor and per call; empty key lists are
 - `LockAcquireTimeoutError` — acquire deadline exceeded.
 - `LockAbortError` — aborted via `abortSignal`.
 - `LockReleaseError` — release with `onNotOwner: 'throw'` and not owned;
-  also double release with `'throw'`.
+  also double or stale release with `'throw'`.
 - `LockManagerClosedError` — `acquire`/`tryAcquire` after `close()` (or an acquire
   that was in flight when close started).
 - `LockSubscribeUnavailableError` — the store has no wakeup backend; `LockManager`
@@ -191,8 +218,9 @@ Timing values are validated in the constructor and per call; empty key lists are
 `trace` is merged over it **once at acquisition** and reused for the matching
 release (release does not recapture the stack). `MetricsReporter` receives
 `acquired` / `released` / `acquireFailed` events with `key`, `contextId`,
-`workerId`, timing, and the trace. The logger is generic over field types
-(`Logger<ManagerLogFields>`, drivers add their own fields).
+`workerId`, and the trace. Acquire/release events include timing; `released`
+includes `ttlMs` so you can derive `durationTTL`. The logger is generic over
+field types (`Logger<ManagerLogFields>`, drivers add their own fields).
 
-See [`AGENTS.md`](AGENTS.md) for internals, [`../../PLAN.md`](../../PLAN.md) for
-the full design.
+See [`AGENTS.md`](AGENTS.md) for internals and
+[`../../docs/architecture.md`](../../docs/architecture.md) for the design.

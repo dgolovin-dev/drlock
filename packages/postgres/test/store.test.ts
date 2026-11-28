@@ -99,10 +99,10 @@ test('reconnect resolves active subscriptions', async (t) => {
   await store.createSchema();
 
   const ac = new AbortController();
-  const released = store.subscribe('k', ac.signal);
+  const { awakePromise } = await store.subscribe('k', ac.signal);
   while (listener.reconnectCount === 0) await new Promise((r) => setImmediate(r));
   listener.emitReconnect();
-  await released;
+  await awakePromise;
 });
 
 test('acquire/release basics', async (t) => {
@@ -245,21 +245,21 @@ test('subscribe resolves on release', async (t) => {
   const { store: s, close } = await makeStore();
   t.after(() => close());
   const ac = new AbortController();
-  const released = s.subscribe('k', ac.signal);
+  const { awakePromise } = await s.subscribe('k', ac.signal);
   const [a] = await s.acquire({ keys: ['k'], contextId: 'context', workerId: 'h1', ttlMs: 1000 });
   expectAcquired(a);
   const [rel] = await s.release({ keys: ['k'], contextId: 'context', workerId: 'h1' });
   assert.equal(rel, 'ok');
-  await released;
+  await awakePromise;
 });
 
 test('subscribe resolves on abort', async (t) => {
   const { store: s, close } = await makeStore();
   t.after(() => close());
   const ac = new AbortController();
-  const released = s.subscribe('k', ac.signal);
+  const { awakePromise } = await s.subscribe('k', ac.signal);
   ac.abort();
-  await released;
+  await awakePromise;
 });
 
 test('list returns only currently acquired keys', async (t) => {

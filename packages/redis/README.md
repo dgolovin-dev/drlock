@@ -6,6 +6,8 @@ supports it).
 
 ## Install
 
+Not published to npm yet. The commands below are the planned release layout.
+
 ```sh
 npm i @drlock/core @drlock/redis ioredis
 ```
@@ -67,14 +69,17 @@ process.on('SIGTERM', async () => {
   Fresh locks use `SET ... PX`, and updates re-arm the remaining key TTL with
   `SET ... PX <PTTL>`.
 - Wakeups are hints: `subscribe(key, signal)` requires an `AbortSignal` (also the
-  unsubscribe) and resolves on release, reconnect, or abort; waiters re-check
-  state. Without `subscriber`, `subscribe()` throws
+  unsubscribe). Awaiting it means `SUBSCRIBE` is active; its `awakePromise`
+  resolves on release, reconnect, or abort, then waiters re-check state. Without
+  `subscriber`, `subscribe()` throws
   `LockSubscribeUnavailableError` immediately; `LockManager` treats that as
   polling-only mode instead of logging it. Polling (`pollIntervalMs`) remains the
   safety net.
 - `ReconnectingRedisSubscriber` maps ioredis's second `ready` event to
   `onReconnect`; ioredis itself reconnects and (by default) resubscribes.
   Without the adapter, pass an `onReconnect` hook yourself or rely on polling.
+  Reconnect is tested at store level; the shared cross-worker suite does not
+  inject a reconnect proxy.
 - There is no TTL renewal by design — pass a sufficient `ttlMs` up front.
 - Transient errors (`ECONNRESET`, `ETIMEDOUT`, `LOADING`, `TRYAGAIN`, `READONLY`,
   closed connections, ...) are retried: `maxAttempts` (default 3),
@@ -92,8 +97,10 @@ process.on('SIGTERM', async () => {
   break mutual exclusion. TTL expiry, the watchdog, and resource-side
   version/CAS are the recovery story. Need quorum semantics — the `LockStore`
   interface and cross-worker suite are open; write a custom store.
-- `list()` uses `SCAN` over the namespace and is single-node. `SCAN` is also
-  required on ElastiCache Serverless, where `KEYS` is unavailable.
+- `list()` uses `SCAN` over the namespace and is single-node. The store exhausts
+  the cursor inside Lua, so a large namespace can block that Redis for the
+  duration. `SCAN` is also required on ElastiCache Serverless, where `KEYS` is
+  unavailable.
 - Connections are injected and never closed by the store; sharing instrumented
   clients is fine. Always configure Redis timeouts (`commandTimeout`,
   `connectTimeout`): manager deadlines are client-side races and cannot cancel

@@ -7,9 +7,13 @@ import type { CallSite } from '../src/types.ts';
 
 test('captured trace leads to the user acquire() call (stack + trace)', async () => {
   const traces: Record<string, unknown>[] = [];
+  const releasedTtl: number[] = [];
   const reporter = {
     acquired: (e: { trace: Record<string, unknown> }) => { traces.push(e.trace); },
-    released: (e: { trace: Record<string, unknown> }) => { traces.push(e.trace); },
+    released: (e: { trace: Record<string, unknown>; ttlMs: number }) => {
+      traces.push(e.trace);
+      releasedTtl.push(e.ttlMs);
+    },
   };
   const locks = new LockManager(new MemoryStore(), {
     ttlMs: 1000,
@@ -23,6 +27,7 @@ test('captured trace leads to the user acquire() call (stack + trace)', async ()
 
   assert.equal(traces.length, 2);
   assert.equal(traces[1], traces[0]); // trace captured at acquire is reused on release
+  assert.deepEqual(releasedTtl, [1000]);
   const t = traces[0]! as { callSite: CallSite; stack: CallSite[]; traceId?: string; requestId?: string };
 
   // top frame leads to THIS file (user code)

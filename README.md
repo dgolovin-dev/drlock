@@ -118,6 +118,20 @@ import drlock from '@drlock/eslint-plugin';
 export default [drlock.configs.recommended];
 ```
 
+## Examples
+
+Runnable, copy-pasteable examples — Redis first, then memory/file/Postgres:
+
+- [`examples/01-redis-basic`](examples/01-redis-basic) — mutual exclusion
+- [`examples/02-redis-reentrant`](examples/02-redis-reentrant) — nested `runLocked`
+- [`examples/03-redis-cross-worker`](examples/03-redis-cross-worker) — two workers, one `contextId`
+- [`examples/04-redis-multi-key`](examples/04-redis-multi-key) — all-or-nothing transfer
+- [`examples/05-memory-quickstart`](examples/05-memory-quickstart) — zero-dep intro
+- [`examples/06-file-cross-worker`](examples/06-file-cross-worker) — single-host cross-process
+- [`examples/07-postgres-transfer`](examples/07-postgres-transfer) — multi-key on SQL
+
+See [`examples/README.md`](examples/README.md) for how to run them.
+
 ## Use cases
 
 - **Worker handoff.** Pass the context id to another worker so it re-enters the

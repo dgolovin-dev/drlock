@@ -10,7 +10,8 @@
     "lint": "eslint .",
     "test": "npm run build && npm run test --workspaces --if-present",
     "typecheck": "npm run build && npm run typecheck --workspaces --if-present",
-    "check": "npm run build && npm run typecheck --workspaces --if-present && npm run lint && npm run test --workspaces --if-present"
+    "examples:check": "tsc -p examples/tsconfig.json && node --experimental-strip-types examples/05-memory-quickstart/index.ts && node --experimental-strip-types examples/06-file-cross-worker/index.ts",
+    "check": "npm run build && npm run typecheck --workspaces --if-present && npm run lint && npm run test --workspaces --if-present && npm run examples:check"
   },
   "engines": {
     "node": ">=22.6.0"

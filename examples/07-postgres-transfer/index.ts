@@ -1,19 +1,16 @@
 // 07 — multi-key transfer on PostgreSQL (row locks + LISTEN/NOTIFY).
-// Same pattern as 04, but the store lives in SQL instead of Redis.
+// Same pattern as 04, but the store lives in SQL. Boots a throwaway Postgres.
 //
-//   docker compose -f examples/docker-compose.yml up -d postgres
-//   DATABASE_URL=postgres://postgres:postgres@localhost:5432/drlock \
-//     node --experimental-strip-types examples/07-postgres-transfer/index.ts
+//   node --experimental-strip-types examples/07-postgres-transfer/index.ts
 import { Client, Pool } from 'pg';
 import { LockManager } from '@drlock/core';
 import { PostgresStore, ReconnectingPgListener } from '@drlock/postgres';
+import { startEmbeddedPostgres } from '../embedded.ts';
 
-const connectionString =
-  process.env.DATABASE_URL ?? 'postgres://postgres:postgres@localhost:5432/drlock';
-
-const pool = new Pool({ connectionString });
+const pg = await startEmbeddedPostgres();
+const pool = new Pool({ connectionString: pg.connectionString });
 const listener = new ReconnectingPgListener({
-  createClient: () => new Client({ connectionString }),
+  createClient: () => new Client({ connectionString: pg.connectionString }),
 });
 await listener.connect();
 
@@ -38,3 +35,4 @@ console.log(balances); // { a: 40, b: 60 }
 await locks.close();
 await listener.close();
 await pool.end();
+await pg.stop();

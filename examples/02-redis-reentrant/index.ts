@@ -1,14 +1,14 @@
 // 02 — reentrancy: a nested runLocked for the same key re-enters the lock
 // (same context) instead of deadlocking.
 //
-//   docker compose -f examples/docker-compose.yml up -d redis
 //   node --experimental-strip-types examples/02-redis-reentrant/index.ts
 import { Redis } from 'ioredis';
 import { LockManager } from '@drlock/core';
 import { RedisStore, ReconnectingRedisSubscriber } from '@drlock/redis';
+import { startEmbeddedRedis } from '../embedded.ts';
 
-const url = process.env.REDIS_URL ?? 'redis://localhost:6379';
-const client = new Redis(url);
+const redis = await startEmbeddedRedis();
+const client = new Redis(redis.url);
 const subscriberClient = client.duplicate();
 const subscriber = new ReconnectingRedisSubscriber({ client: subscriberClient });
 const locks = new LockManager(new RedisStore({ client, subscriber }), {
@@ -27,3 +27,4 @@ await locks.runLocked('player:7', async () => {
 await locks.close();
 subscriberClient.disconnect();
 client.disconnect();
+await redis.stop();

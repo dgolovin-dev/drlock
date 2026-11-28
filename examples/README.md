@@ -3,8 +3,9 @@
 Runnable, copy-pasteable examples. Ordered from the canonical distributed
 backend (**Redis**) first, then simpler local stores.
 
-> `01`–`04` and `07` expect services from [`docker-compose.yml`](./docker-compose.yml).
-> `05` and `06` need no external services.
+Every example boots the store it needs (a throwaway Redis / Postgres) via
+[`embedded.ts`](./embedded.ts), so there is **no docker-compose or external
+service** to start — just run it.
 
 | # | Example | Store | Shows |
 |---|---|---|---|
@@ -22,20 +23,12 @@ backend (**Redis**) first, then simpler local stores.
 npm install
 npm run build            # examples import the built packages
 
-docker compose -f examples/docker-compose.yml up -d redis postgres
-
-REDIS_URL=redis://localhost:6379 \
-  node --experimental-strip-types examples/01-redis-basic/index.ts
-
-DATABASE_URL=postgres://postgres:postgres@localhost:5432/drlock \
-  node --experimental-strip-types examples/07-postgres-transfer/index.ts
-
-# zero-dependency
+node --experimental-strip-types examples/01-redis-basic/index.ts
 node --experimental-strip-types examples/05-memory-quickstart/index.ts
-node --experimental-strip-types examples/06-file-cross-worker/index.ts
+# ...any example, in order
 ```
 
 On Node 24 `--experimental-strip-types` is optional.
 
-`npm run examples:check` type-checks all examples and runs the zero-dependency
-ones, so they do not bit-rot.
+`npm run examples:check` type-checks all examples and runs every one of them, so
+they do not bit-rot.

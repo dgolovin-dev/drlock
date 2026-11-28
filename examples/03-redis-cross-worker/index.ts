@@ -1,17 +1,17 @@
 // 03 — cross-worker reentrancy: two managers (distinct worker ids) share one
 // contextId. Worker B joins worker A's lock instead of blocking; a different
-// context still contends and times out.
+// context still contends and times out. Both workers share one throwaway Redis.
 //
-//   docker compose -f examples/docker-compose.yml up -d redis
 //   node --experimental-strip-types examples/03-redis-cross-worker/index.ts
 import { Redis } from 'ioredis';
 import { LockManager } from '@drlock/core';
 import { RedisStore, ReconnectingRedisSubscriber } from '@drlock/redis';
+import { startEmbeddedRedis } from '../embedded.ts';
 
-const url = process.env.REDIS_URL ?? 'redis://localhost:6379';
+const redis = await startEmbeddedRedis();
 
 function makeWorker() {
-  const client = new Redis(url);
+  const client = new Redis(redis.url);
   const subscriberClient = client.duplicate();
   const subscriber = new ReconnectingRedisSubscriber({ client: subscriberClient });
   const locks = new LockManager(new RedisStore({ client, subscriber }), {
@@ -58,3 +58,4 @@ await a.locks.runInContext(ctx, async () => {
 
 await a.close();
 await b.close();
+await redis.stop();

@@ -1,6 +1,6 @@
 {
   "name": "@drlock/eslint-plugin",
-  "version": "0.0.1",
+  "version": "0.0.5",
   "description": "ESLint rules for @drlock manual lock APIs",
   "type": "module",
   "main": "./src/index.js",

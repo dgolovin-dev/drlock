@@ -1,6 +1,6 @@
 {
   "name": "@drlock/core",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "Distributed reentrant lock manager for Node.js with swappable stores",
   "type": "module",
   "main": "./dist/index.js",

@@ -1,6 +1,6 @@
 {
   "name": "@drlock/redis",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "Redis store for @drlock/core",
   "type": "module",
   "main": "./dist/index.js",
@@ -22,7 +22,7 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@drlock/core": "0.0.2"
+    "@drlock/core": "0.0.3"
   },
   "devDependencies": {
     "ioredis": "^5.5.0",

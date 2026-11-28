@@ -11,7 +11,7 @@
     "test": "npm run build && npm run test --workspaces --if-present",
     "typecheck": "npm run build && npm run typecheck --workspaces --if-present",
     "examples:check": "tsc -p examples/tsconfig.json && node examples/run.mjs",
-    "check": "npm run build && npm run typecheck --workspaces --if-present && npm run lint && npm run test --workspaces --if-present && npm run examples:check"
+    "check": "npm run build && npm run typecheck --workspaces --if-present && npm run lint && npm run test --workspaces --if-present"
   },
   "engines": {
     "node": ">=22.6.0"

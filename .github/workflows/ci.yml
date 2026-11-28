@@ -32,6 +32,7 @@ jobs:
 
       - run: npm ci
       - run: npm run check
+      - run: npm run examples:check
 
   compat:
     name: compat (node 20.11)
@@ -47,6 +48,7 @@ jobs:
 
       - run: npm ci
       - run: npm run build
+      - run: npm run examples:check
 
       # Node 20 has no native type stripping, so the .ts tests run through tsx.
       # The compiled dist (built above) is exercised too: the redis/postgres

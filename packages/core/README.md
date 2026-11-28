@@ -28,7 +28,7 @@ import { FileStore, LockManager } from '@drlock/core';
 
 const locks = new LockManager(new FileStore({ dir: '/var/locks' }), {
   ttlMs: 10_000,          // lease duration (never renewed)
-  acquireTimeoutMs: 5_000,
+  acquireTimeoutMs: 50_000,
 });
 
 await locks.runLocked('invoice:42', async () => {
@@ -157,7 +157,7 @@ log). `runLocked` always releases with `'warn'`.
 |---|---|---|
 | `ttlMs` | `10_000` | Lease duration; never auto-renewed. Positive integer. |
 | `acquireTimeoutMs` | `60_000` | Max wait for acquisition. Non-negative integer. |
-| `pollIntervalMs` | `5_000` | Polling safety net when wakeups are missed. Positive integer. |
+| `pollIntervalMs` | `50_000` | Polling safety net when wakeups are missed. Positive integer. |
 | `idGenerator` | `randomUUID` | Context ids for `runInNewContext`/implicit contexts. |
 | `captureTrace` | stack + call site | Trace captured at acquire and reused on release. |
 | `logger` | console logger | `Logger<ManagerLogFields>` (`warn`/`error`). |

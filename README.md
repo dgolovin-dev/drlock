@@ -63,7 +63,7 @@ const subscriber = new ReconnectingRedisSubscriber({ client: subscriberClient })
 
 const locks = new LockManager(
   new RedisStore({ client, subscriber }),
-  { ttlMs: 10_000, acquireTimeoutMs: 5_000 },
+  { ttlMs: 10_000, acquireTimeoutMs: 50_000 },
 );
 
 await locks.runLocked(['invoice:42', 'customer:7'], async () => {

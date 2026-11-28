@@ -8,7 +8,7 @@ import type { AcquireOptions, AcquireResult, IdGenerator, LockManagerApi, Key, L
 const DEFAULTS = {
   acquireTimeoutMs: 60_000,
   ttlMs: 10_000,
-  pollIntervalMs: 5_000,
+  pollIntervalMs: 50_000,
 } as const;
 
 function assertPositiveMs(value: number, name: string): void {

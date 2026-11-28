@@ -91,7 +91,7 @@ natively; `npm run build` compiles to `dist/` for npm publishing.
 
 ## Options / defaults
 
-`ttlMs` 10s, `acquireTimeoutMs` 60s, `pollIntervalMs` 5s (all validated: ttl/poll positive integers, timeout non-negative); empty keys rejected,
+`ttlMs` 10s, `acquireTimeoutMs` 60s, `pollIntervalMs` 50s (all validated: ttl/poll positive integers, timeout non-negative); empty keys rejected,
 `idGenerator` `randomUUID`, `captureTrace` stack + call site, logger console,
 reporter none. Per-call: `ttlMs`, `acquireTimeoutMs`, `abortSignal`, `trace`.
 

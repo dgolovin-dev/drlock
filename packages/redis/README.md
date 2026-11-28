@@ -35,7 +35,7 @@ const store = new RedisStore({
   channelPrefix: 'drlock:events:',
 });
 
-const locks = new LockManager(store, { ttlMs: 10_000, acquireTimeoutMs: 5_000 });
+const locks = new LockManager(store, { ttlMs: 10_000, acquireTimeoutMs: 50_000 });
 
 await locks.runLocked('invoice:42', async () => {
   // critical section; reentrant for the same context id

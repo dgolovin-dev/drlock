@@ -10,7 +10,7 @@
     "lint": "eslint .",
     "test": "npm run build && npm run test --workspaces --if-present",
     "typecheck": "npm run build && npm run typecheck --workspaces --if-present",
-    "examples:check": "tsc -p examples/tsconfig.json && node --experimental-strip-types examples/01-redis-basic/index.ts && node --experimental-strip-types examples/02-redis-reentrant/index.ts && node --experimental-strip-types examples/03-redis-cross-worker/index.ts && node --experimental-strip-types examples/04-redis-multi-key/index.ts && node --experimental-strip-types examples/05-memory-quickstart/index.ts && node --experimental-strip-types examples/06-file-cross-worker/index.ts && node --experimental-strip-types examples/07-postgres-transfer/index.ts",
+    "examples:check": "tsc -p examples/tsconfig.json && node examples/run.mjs",
     "check": "npm run build && npm run typecheck --workspaces --if-present && npm run lint && npm run test --workspaces --if-present && npm run examples:check"
   },
   "engines": {

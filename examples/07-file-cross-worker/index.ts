@@ -2,7 +2,7 @@
 // Two managers act as two workers sharing a local directory. In production these
 // would be separate processes on the same host / shared volume.
 //
-//   node --experimental-strip-types examples/06-file-cross-worker/index.ts
+//   node --experimental-strip-types examples/07-file-cross-worker/index.ts
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';

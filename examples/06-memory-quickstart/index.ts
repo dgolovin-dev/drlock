@@ -1,7 +1,7 @@
 // 05 — zero-dependency quickstart with MemoryStore (process-local; for an API
 // intro only — it does not coordinate other processes).
 //
-//   node --experimental-strip-types examples/05-memory-quickstart/index.ts
+//   node --experimental-strip-types examples/06-memory-quickstart/index.ts
 import { LockManager, MemoryStore } from '@drlock/core';
 
 const locks = new LockManager(new MemoryStore(), { ttlMs: 5_000, acquireTimeoutMs: 1_000 });

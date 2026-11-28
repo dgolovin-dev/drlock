@@ -120,15 +120,17 @@ export default [drlock.configs.recommended];
 
 ## Examples
 
-Runnable, copy-pasteable examples — Redis first, then memory/file/Postgres:
+Runnable, copy-pasteable examples — Redis first, then memory/file/Postgres. Each
+boots a throwaway store, so no external services are needed.
 
 - [`examples/01-redis-basic`](examples/01-redis-basic) — mutual exclusion
 - [`examples/02-redis-reentrant`](examples/02-redis-reentrant) — nested `runLocked`
 - [`examples/03-redis-cross-worker`](examples/03-redis-cross-worker) — two workers, one `contextId`
 - [`examples/04-redis-multi-key`](examples/04-redis-multi-key) — all-or-nothing transfer
-- [`examples/05-memory-quickstart`](examples/05-memory-quickstart) — zero-dep intro
-- [`examples/06-file-cross-worker`](examples/06-file-cross-worker) — single-host cross-process
-- [`examples/07-postgres-transfer`](examples/07-postgres-transfer) — multi-key on SQL
+- [`examples/05-redis-using`](examples/05-redis-using) — manual lease with `await using` (Node >= 23)
+- [`examples/06-memory-quickstart`](examples/06-memory-quickstart) — zero-dep intro
+- [`examples/07-file-cross-worker`](examples/07-file-cross-worker) — single-host cross-process
+- [`examples/08-postgres-transfer`](examples/08-postgres-transfer) — multi-key on SQL
 
 See [`examples/README.md`](examples/README.md) for how to run them.
 

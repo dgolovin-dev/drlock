@@ -1,7 +1,7 @@
 // 07 — multi-key transfer on PostgreSQL (row locks + LISTEN/NOTIFY).
 // Same pattern as 04, but the store lives in SQL. Boots a throwaway Postgres.
 //
-//   node --experimental-strip-types examples/07-postgres-transfer/index.ts
+//   node --experimental-strip-types examples/08-postgres-transfer/index.ts
 import { Client, Pool } from 'pg';
 import { LockManager } from '@drlock/core';
 import { PostgresStore, ReconnectingPgListener } from '@drlock/postgres';

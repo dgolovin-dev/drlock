@@ -109,4 +109,4 @@ process.on('SIGTERM', async () => {
 Details: [`src/redis.ts`](src/redis.ts); exported interfaces (incl. `RedisStoreLogFields`): [`src/types.ts`](src/types.ts). Contract, retries and
 script-cache tests: [`test/store.test.ts`](test/store.test.ts); multi-process
 behavior: [`test/cross-worker.test.ts`](test/cross-worker.test.ts) (9 shared
-scenarios via `test-support/cross-worker-suite.ts`).
+scenarios via `packages/core/test/cross-worker-suite.ts`).

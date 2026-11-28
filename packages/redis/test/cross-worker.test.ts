@@ -4,8 +4,8 @@ import { Redis } from 'ioredis';
 import { LockManager } from '@drlock/core';
 import { RedisStore } from '../src/redis.ts';
 import { startEmbeddedRedis } from './embedded-redis.ts';
-import { crossWorkerSuite, runWorker } from '../../../test-support/cross-worker-suite.ts';
-import type { CrossWorkerHarness, CrossWorkerMode, CrossWorkerResult } from '../../../test-support/cross-worker-suite.ts';
+import { crossWorkerSuite, runWorker } from '../../core/test/cross-worker-suite.ts';
+import type { CrossWorkerHarness, CrossWorkerMode, CrossWorkerResult } from '../../core/test/cross-worker-suite.ts';
 
 const CHILD = fileURLToPath(new URL('./cross-worker.child.ts', import.meta.url));
 

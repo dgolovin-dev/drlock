@@ -109,7 +109,7 @@ expiry index, function bodies). Add a drift test.
 - `test/store.test.ts` — contract, isolation guard, schema drift/migration, reconnect.
 - `test/reconnecting-listener.test.ts` — default LISTEN adapter (reconnect, notification forwarding).
 - `test/cross-worker.test.ts` — 9 shared multi-process scenarios via
-  `test-support/cross-worker-suite.ts`.
+  `packages/core/test/cross-worker-suite.ts`.
 - `test/embedded-pg.ts` — throwaway real Postgres (`embedded-postgres`), no docker.
 
 ```sh

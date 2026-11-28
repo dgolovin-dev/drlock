@@ -5,8 +5,8 @@ import { LockManager } from '@drlock/core';
 import { PostgresStore } from '../src/postgres.ts';
 import { startEmbeddedPostgres } from './embedded-pg.ts';
 import type { PgConnection } from './embedded-pg.ts';
-import { crossWorkerSuite, runWorker } from '../../../test-support/cross-worker-suite.ts';
-import type { CrossWorkerHarness, CrossWorkerMode, CrossWorkerResult } from '../../../test-support/cross-worker-suite.ts';
+import { crossWorkerSuite, runWorker } from '../../core/test/cross-worker-suite.ts';
+import type { CrossWorkerHarness, CrossWorkerMode, CrossWorkerResult } from '../../core/test/cross-worker-suite.ts';
 
 const CHILD = fileURLToPath(new URL('./cross-worker.child.ts', import.meta.url));
 

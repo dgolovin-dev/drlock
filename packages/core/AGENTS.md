@@ -137,7 +137,7 @@ surrounding style.
   `call-site.test.ts` — tracing.
 - `cross-worker.test.ts` + `cross-worker.child.ts` — 9 shared cross-process
   scenarios (join, block, wakeup, expiry, multi-key, crash/TTL, introspection,
-  join TTL), backed by `test-support/cross-worker-suite.ts`.
+  join TTL), backed by `packages/core/test/cross-worker-suite.ts`.
 
 Cross-store behavior (Redis/Postgres) lives in those packages; when changing the
 `LockStore` contract, update all three stores and their tests.

@@ -106,7 +106,7 @@ directly.
 - `test/store.test.ts` — contract, pipelining, NOSCRIPT, retries,
   reconnect.
 - `test/cross-worker.test.ts` — 9 shared multi-process scenarios via
-  `test-support/cross-worker-suite.ts`.
+  `packages/core/test/cross-worker-suite.ts`.
 - `test/embedded-redis.ts` — throwaway `redis-server` (`redis-memory-server`),
   no docker or external service.
 

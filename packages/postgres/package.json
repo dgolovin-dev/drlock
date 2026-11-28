@@ -1,6 +1,6 @@
 {
   "name": "@drlock/postgres",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "PostgreSQL store for @drlock/core",
   "type": "module",
   "main": "./dist/index.js",
@@ -22,7 +22,7 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@drlock/core": "0.0.1"
+    "@drlock/core": "0.0.2"
   },
   "devDependencies": {
     "@types/pg": "^8.11.10",

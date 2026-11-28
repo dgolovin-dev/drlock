@@ -21,8 +21,10 @@ packages/core/          @drlock/core          LockManager, Lease, contexts, Lock
 packages/redis/         @drlock/redis         RedisStore (Lua + Pub/Sub)
 packages/postgres/      @drlock/postgres      PostgresStore (table + LISTEN/NOTIFY)
 packages/eslint-plugin/ @drlock/eslint-plugin ESLint rules for manual lock APIs (plain ESM JS, no build)
-test-support/           shared parameterized cross-worker suite
 ```
+
+The shared cross-worker suite lives in `packages/core/test/cross-worker-suite.ts`
+and is imported by the core, redis, and postgres test programs.
 
 Each runtime package: `src/` and `test/`, its own `package.json`/`tsconfig.json`
 plus a `tsconfig.build.json`. Dev runs `.ts` natively (no build step); publishing

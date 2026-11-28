@@ -1,8 +1,13 @@
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { LockManager, LockAbortError, LockAcquireTimeoutError, LockReleaseError, LockManagerClosedError, LockSubscribeUnavailableError } from '../src/lock-manager.ts';
 import { MemoryStore } from '../src/memory.ts';
 import type { LockSubscription } from '../src/types.ts';
+
+// Node 22's test runner cancels pending subtests once the event loop drains.
+// Hold one ref'd timer so the library's unref()'d watchdog/timeout timers can fire.
+const keepAlive = setTimeout(() => {}, 1 << 30);
+after(() => clearTimeout(keepAlive));
 
 function makeLocks(opts: Record<string, unknown> = {}): LockManager {
   return new LockManager(new MemoryStore(), { ttlMs: 1000, acquireTimeoutMs: 2000, ...opts });

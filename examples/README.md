@@ -23,15 +23,27 @@ Run from the repository root (paths below are relative to it):
 ```sh
 npm install
 npm run build            # examples import the built packages
+```
 
+On **Node 22.6+** (native type stripping):
+
+```sh
 node --experimental-strip-types examples/01-redis-basic/index.ts
 ```
 
-`05-redis-using` uses the `using` syntax, which needs **Node >= 23**. On Node 22
-the runner below skips it (the file would not even parse there); every other
-example runs on Node 22+.
+On **Node 24** the flag is optional: `node examples/01-redis-basic/index.ts`.
 
-On Node 24 `--experimental-strip-types` is optional.
+On **Node 20** there is no native type stripping — run examples through the
+bundled `tsx`:
 
-`npm run examples:check` type-checks all examples and runs them (skipping `05` on
-Node 22), so they do not bit-rot.
+```sh
+npx tsx examples/01-redis-basic/index.ts
+```
+
+`05-redis-using` uses the `using` syntax and needs **Node >= 23**, so skip it on
+Node 20/22. Every example boots its own throwaway Redis/Postgres, so there are no
+external services to start.
+
+`npm run examples:check` type-checks all examples and runs them on the current
+Node — native stripping on 22.6+, `tsx` on 20, skipping `05` below Node 23 — so
+they do not bit-rot.

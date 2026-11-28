@@ -3,7 +3,7 @@
 All notable changes to this project are documented here. The project is
 pre-1.0; breaking changes are possible.
 
-## Unreleased
+## 0.0.3 - 2026-11-28
 
 ### Added
 
@@ -20,3 +20,6 @@ pre-1.0; breaking changes are possible.
 - `@drlock/eslint-plugin` with the `require-release` rule.
 - Public architecture, comparison, operations, troubleshooting, compatibility,
   and security documentation.
+
+Earlier public releases: `0.0.1` (first npm publish) and `0.0.2` (added inline
+source maps). `0.0.3` refreshes the README examples.

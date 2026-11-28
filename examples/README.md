@@ -18,6 +18,8 @@ so there is **no docker-compose or external service** to start — just run it.
 
 ## Run
 
+Run from the repository root (paths below are relative to it):
+
 ```sh
 npm install
 npm run build            # examples import the built packages

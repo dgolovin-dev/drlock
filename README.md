@@ -56,7 +56,7 @@ non-blocking acquire, and shutdown.
 
 ## Quick start
 
-Requires Node 22.6+ and a reachable Redis instance.
+Requires Node 20.11+ and a reachable Redis instance.
 
 ```ts
 import Redis from 'ioredis';

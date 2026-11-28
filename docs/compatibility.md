@@ -7,7 +7,7 @@ pin a commit or version and read [CHANGELOG.md](../CHANGELOG.md).
 
 | Item | Requirement |
 |---|---|
-| Node.js | `>=22.6.0`; reference development uses Node 24. Node 22.6–22.17 need `--experimental-strip-types`; 22.18+ enables type stripping by default. |
+| Node.js | Published packages: `>=20.11.0` — the real runtime floor (`import.meta.filename`; `Symbol.asyncDispose` needs 20.5+). Repo dev/tests run `.ts` on Node 22.6+ natively, or through `tsx` on Node 20 (CI has a 20.11 compat job). Reference development uses Node 24. |
 | Module system | ESM only (`"type": "module"`); no CommonJS entrypoints. |
 | TypeScript | Repository sources are erasable `.ts` and run directly on Node; no `tsc` is needed at runtime. Published packages are not finalized: Node refuses to strip types under `node_modules` ([docs](https://nodejs.org/api/typescript.html#type-stripping-in-dependencies)), so they need JS output or a loader. `await using`/`Symbol.asyncDispose` typings need TypeScript 5.2+; repo checks with TypeScript 7.0.2. |
 | Runtime APIs | `AsyncLocalStorage`, `AbortSignal`, and explicit resource management typings. |

@@ -29,7 +29,7 @@
     "redis-memory-server": "^0.17.2"
   },
   "engines": {
-    "node": ">=22.6.0"
+    "node": ">=20.11.0"
   },
   "license": "MIT",
   "repository": {

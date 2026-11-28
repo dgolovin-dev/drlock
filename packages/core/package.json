@@ -22,7 +22,7 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "engines": {
-    "node": ">=22.6.0"
+    "node": ">=20.11.0"
   },
   "license": "MIT",
   "repository": {

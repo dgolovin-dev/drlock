@@ -447,6 +447,25 @@ test('validateSchema passes right after createSchema', async (t) => {
   await s.validateSchema();
 });
 
+test('concurrent createSchema/migrateSchema serialize via the advisory lock', async (t) => {
+  const table = `drlock_locks_${randomUUID().replaceAll('-', '')}`;
+  const pool = new Pool(connection);
+  const store = new PostgresStore({ pool, table });
+  t.after(async () => {
+    await store.close();
+    await pool.end();
+  });
+
+  // Several workers starting at once: the per-table advisory lock serializes the
+  // DDL instead of letting create/migrate race on the same schema.
+  await Promise.all([store.createSchema(), store.createSchema()]);
+  await Promise.all([store.migrateSchema(), store.migrateSchema()]);
+  await store.validateSchema();
+
+  const [a] = await store.acquire({ keys: ['k'], contextId: 'context', workerId: 'worker', ttlMs: 1000 });
+  expectAcquired(a);
+});
+
 test('validateSchema detects table drift and migrateSchema repairs it', async (t) => {
   const { store: s, pool, table, close } = await makeStore();
   t.after(() => close());

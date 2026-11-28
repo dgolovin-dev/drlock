@@ -84,9 +84,10 @@ levels are rejected.
 
 ## PostgreSQL schema validation fails
 
-Run `migrateSchema()` once, then `validateSchema()` on other workers. Drift in
-columns, the expiry index, or helper functions is reported. Migration rebuilds a
-drifted table and drops its rows.
+Call `migrateSchema()` (every worker can — a per-table advisory lock serializes
+concurrent calls). Drift in columns, the expiry index, or helper functions is
+reported. Migration rebuilds a drifted table and drops its rows. Use
+`validateSchema()` for check-only fail-fast.
 
 ## FileStore fails on NFS or object storage
 

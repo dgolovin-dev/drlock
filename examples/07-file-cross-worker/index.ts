@@ -1,4 +1,4 @@
-// 06 — cross-process join on one host with FileStore (no external services).
+// 07 — cross-process join on one host with FileStore (no external services).
 // Two managers act as two workers sharing a local directory. In production these
 // would be separate processes on the same host / shared volume.
 //

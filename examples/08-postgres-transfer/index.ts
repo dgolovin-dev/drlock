@@ -1,4 +1,4 @@
-// 07 — multi-key transfer on PostgreSQL (row locks + LISTEN/NOTIFY).
+// 08 — multi-key transfer on PostgreSQL (row locks + LISTEN/NOTIFY).
 // Same pattern as 04, but the store lives in SQL. Boots a throwaway Postgres.
 //
 //   node --experimental-strip-types examples/08-postgres-transfer/index.ts
@@ -15,7 +15,9 @@ const listener = new ReconnectingPgListener({
 await listener.connect();
 
 const store = new PostgresStore({ pool, listener, table: 'drlock_locks', channelPrefix: 'drlock' });
-await store.createSchema();
+// Every worker can call migrateSchema(): a per-table advisory lock serializes
+// concurrent calls, so parallel startups don't race on DDL.
+await store.migrateSchema();
 
 const locks = new LockManager(store, { ttlMs: 10_000, acquireTimeoutMs: 5_000 });
 const balances: Record<string, number> = { a: 100, b: 0 };

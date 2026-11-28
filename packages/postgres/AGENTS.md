@@ -23,7 +23,7 @@ const store = new PostgresStore({
   isolationLevel?,         // null = pool default (must be RC/RU); 'read committed' to override
 });
 
-await store.createSchema();   // or migrateSchema()/validateSchema(), see below
+await store.migrateSchema();  // safe from every worker (advisory-locked)
 // acquire / release / subscribe / getState / list / close — the core LockStore contract
 ```
 
@@ -84,8 +84,11 @@ reconnects with backoff and drives `onReconnect`. Typical use is
   exact `prosrc` body).
 - `migrateSchema()` — replaces drifted objects, then validates. **Replacing a
   drifted table drops its rows** (in-flight locks lost).
-- Production: exactly one worker calls `migrateSchema()` at startup, all others
-  call `validateSchema()` and fail fast.
+- `createSchema()`/`migrateSchema()` take a per-table advisory lock
+  (`drlock:schema:<table>`), so concurrent calls serialize their DDL. Recommended:
+  every worker calls `migrateSchema()` at startup (one migrates, the rest no-op).
+  Use `createSchema()` (no drops) / `validateSchema()` (check-only, fail fast) when
+  you want tighter control, e.g. a separate migration job.
 
 Changing DDL/function SQL? Update `EXPECTED_COLUMNS` alongside `tableSql()`;
 validation compares live schema to the generated SQL automatically (columns, PK,

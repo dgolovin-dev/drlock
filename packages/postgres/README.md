@@ -41,7 +41,7 @@ const store = new PostgresStore({
   isolationLevel: null,
 });
 
-await store.createSchema();    // once, before first use
+await store.migrateSchema();   // safe from every worker (advisory-locked)
 
 const locks = new LockManager(store, { ttlMs: 10_000, acquireTimeoutMs: 50_000 });
 
@@ -74,9 +74,15 @@ process.on('SIGTERM', async () => {
 | `validateSchema()` | Throws `SchemaValidationError` listing every table/index/function mismatch. |
 | `migrateSchema()` | Drops and recreates drifted objects, then validates. |
 
-In production exactly **one** worker runs `migrateSchema()` at startup; every other
-worker runs `validateSchema()` and fails fast. Migrating a drifted table drops its
-rows, so in-flight locks are lost — run it before serving traffic.
+Every worker can call `migrateSchema()` at startup: it takes a per-table Postgres
+advisory lock, so concurrent calls (several workers starting at once) serialize —
+one migrates and the rest re-check and find nothing to do. Migrating a drifted
+table drops its rows, so in-flight locks are lost — run it before serving traffic.
+
+`createSchema()`/`validateSchema()` are for tighter control: `createSchema()`
+creates without dropping a drifted table, and `validateSchema()` only checks and
+throws (fail fast, no mutation) — e.g. run migrations as a separate job and have
+the other workers validate.
 
 ## Notes
 

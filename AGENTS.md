@@ -121,9 +121,11 @@ committed. `prepublishOnly` rebuilds before `npm publish`.
   the store never creates or closes connections. `ReconnectingPgListener` is the
   bundled reconnect-aware LISTEN adapter (`pg.Client` does not reconnect).
 - Schema lifecycle: `createSchema()` creates/replaces functions, creates the
-  table if missing, and rebuilds the expiry index. In production one worker runs
-  `migrateSchema()`; the rest run `validateSchema()` (throws
-  `SchemaValidationError`). Migrating a drifted table drops its rows.
+  table if missing, and rebuilds the expiry index. Recommended: every worker calls
+  `migrateSchema()` at startup — a per-table advisory lock serializes concurrent
+  calls, so one migrates and the rest no-op. `createSchema()` (no drops) /
+  `validateSchema()` (check-only, throws `SchemaValidationError`) are for tighter
+  control. Migrating a drifted table drops its rows.
 - `table` may be schema-qualified (`'locks.drlock_locks'`); the schema must exist.
   Helper functions are `<table>_acquire` / `<table>_release`; the expiry index is
   `<table>_expires_idx`. `table`/`channelPrefix` are validated as simple

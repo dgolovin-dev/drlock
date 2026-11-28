@@ -167,10 +167,12 @@ work; use [`runInNewContext()`](../packages/core/src/lock-manager.ts#L129) there
 - Use one PostgreSQL primary for all lock clients. The database is the clock and
   lock authority; expiry uses `clock_timestamp()`, not client time. See
   [`PostgresStore`](../packages/postgres/src/postgres.ts#L112).
-- Run [`migrateSchema()`](../packages/postgres/src/postgres.ts#L160) once during
-  deployment, then [`validateSchema()`](../packages/postgres/src/postgres.ts#L149)
-  from other workers. A drifted table is rebuilt by `migrateSchema()` and its rows
-  are lost.
+- Every worker can call
+  [`migrateSchema()`](../packages/postgres/src/postgres.ts#L160) at startup: a
+  per-table advisory lock serializes concurrent calls, so one migrates and the rest
+  re-check. A drifted table is rebuilt by `migrateSchema()` and its rows are lost.
+  [`validateSchema()`](../packages/postgres/src/postgres.ts#L149) is check-only
+  (fail fast) if you prefer a separate migration job.
 - Keep the pool at a sane size and provide a
   [`ReconnectingPgListener`](../packages/postgres/src/reconnecting-listener.ts#L16)
   for `LISTEN/NOTIFY`. Without a listener, correctness falls back to polling.

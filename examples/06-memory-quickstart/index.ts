@@ -1,4 +1,4 @@
-// 05 — zero-dependency quickstart with MemoryStore (process-local; for an API
+// 06 — zero-dependency quickstart with MemoryStore (process-local; for an API
 // intro only — it does not coordinate other processes).
 //
 //   node --experimental-strip-types examples/06-memory-quickstart/index.ts

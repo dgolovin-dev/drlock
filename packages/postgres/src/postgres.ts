@@ -103,6 +103,8 @@ function asWorkers(value: unknown): string[] {
   return Array.isArray(value) ? value.map(String).sort() : [];
 }
 
+type SchemaQuery = (text: string, params?: unknown[]) => Promise<PgQueryResult>;
+
 /**
  * PostgreSQL store: a table row per lock. Acquire/release batches run one
  * plpgsql function (upsert/`FOR UPDATE`/update) under READ COMMITTED; release
@@ -136,21 +138,43 @@ export class PostgresStore implements PostgresStoreApi {
     this.logger = options.logger ?? consoleLogger<PostgresStoreLogFields>();
   }
 
-  async createSchema(): Promise<void> {
-    await this.query(this.tableSql());
-    if ((await this.indexIssues()).length > 0) {
-      await this.query(`DROP INDEX IF EXISTS ${this.indexName()}`);
-      await this.query(this.indexSql());
+  /** Serializes createSchema()/migrateSchema() across processes via a per-table advisory lock. */
+  private async withSchemaLock(fn: (run: SchemaQuery) => Promise<void>): Promise<void> {
+    const client = await this.pool.connect();
+    const key = `drlock:schema:${this.table}`;
+    try {
+      await client.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [key]);
+      try {
+        await fn((text, params) => client.query(text, params));
+      } finally {
+        await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [key]);
+      }
+    } finally {
+      client.release();
     }
-    await this.query(this.acquireFnSql());
-    await this.query(this.releaseFnSql());
+  }
+
+  async createSchema(): Promise<void> {
+    await this.withSchemaLock(async (run) => {
+      await run(this.tableSql());
+      if ((await this.indexIssues(run)).length > 0) {
+        await run(`DROP INDEX IF EXISTS ${this.indexName()}`);
+        await run(this.indexSql());
+      }
+      await run(this.acquireFnSql());
+      await run(this.releaseFnSql());
+    });
   }
 
   async validateSchema(): Promise<void> {
+    await this.validateSchemaWith((text, params) => this.query(text, params));
+  }
+
+  private async validateSchemaWith(run: SchemaQuery): Promise<void> {
     const issues = [
-      ...(await this.tableIssues()),
-      ...(await this.indexIssues()),
-      ...(await this.functionIssues()),
+      ...(await this.tableIssues(run)),
+      ...(await this.indexIssues(run)),
+      ...(await this.functionIssues(run)),
     ];
     if (issues.length > 0) {
       throw new SchemaValidationError(`PostgresStore schema validation failed:\n- ${issues.join('\n- ')}`);
@@ -158,22 +182,24 @@ export class PostgresStore implements PostgresStoreApi {
   }
 
   async migrateSchema(): Promise<void> {
-    const tableIssues = await this.tableIssues();
-    if (tableIssues.length > 0) {
-      await this.query(`DROP TABLE IF EXISTS ${this.table}`);
-      await this.query(this.tableSql());
-    }
-    if ((await this.indexIssues()).length > 0) {
-      await this.query(`DROP INDEX IF EXISTS ${this.indexName()}`);
-      await this.query(this.indexSql());
-    }
-    if ((await this.functionIssues()).length > 0) {
-      for (const def of this.functionDefs()) {
-        await this.query(`DROP FUNCTION IF EXISTS ${def.signature}`);
-        await this.query(def.sql);
+    await this.withSchemaLock(async (run) => {
+      const tableIssues = await this.tableIssues(run);
+      if (tableIssues.length > 0) {
+        await run(`DROP TABLE IF EXISTS ${this.table}`);
+        await run(this.tableSql());
       }
-    }
-    await this.validateSchema();
+      if ((await this.indexIssues(run)).length > 0) {
+        await run(`DROP INDEX IF EXISTS ${this.indexName()}`);
+        await run(this.indexSql());
+      }
+      if ((await this.functionIssues(run)).length > 0) {
+        for (const def of this.functionDefs()) {
+          await run(`DROP FUNCTION IF EXISTS ${def.signature}`);
+          await run(def.sql);
+        }
+      }
+      await this.validateSchemaWith(run);
+    });
   }
 
   /** Deletes expired/orphan rows and legacy free rows. */
@@ -185,8 +211,8 @@ export class PostgresStore implements PostgresStoreApi {
     return res.rowCount ?? 0;
   }
 
-  private async indexIssues(): Promise<string[]> {
-    const res = await this.query(
+  private async indexIssues(run: SchemaQuery): Promise<string[]> {
+    const res = await run(
       `SELECT a.attname AS column_name,
               i.indisvalid AS valid,
               i.indrelid = to_regclass($2) AS on_table
@@ -244,12 +270,12 @@ export class PostgresStore implements PostgresStoreApi {
     }
   }
 
-  private async tableIssues(): Promise<string[]> {
-    const res = await this.query(`SELECT to_regclass($1) IS NOT NULL AS present`, [this.table]);
+  private async tableIssues(run: SchemaQuery): Promise<string[]> {
+    const res = await run(`SELECT to_regclass($1) IS NOT NULL AS present`, [this.table]);
     if (!res.rows[0]?.present) return [`table "${this.table}" does not exist`];
 
     const issues: string[] = [];
-    const cols = await this.query(
+    const cols = await run(
       `SELECT a.attname AS name, format_type(a.atttypid, a.atttypmod) AS type, a.attnotnull AS not_null
          FROM pg_attribute a
         WHERE a.attrelid = to_regclass($1) AND a.attnum > 0 AND NOT a.attisdropped
@@ -263,7 +289,7 @@ export class PostgresStore implements PostgresStoreApi {
       issues.push(`table "${this.table}" columns do not match (expected [${expected.join(', ')}], got [${actual.join(', ')}])`);
     }
 
-    const pk = await this.query(
+    const pk = await run(
       `SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass($1) AND contype = 'p') AS has_pk`,
       [this.table],
     );
@@ -271,10 +297,10 @@ export class PostgresStore implements PostgresStoreApi {
     return issues;
   }
 
-  private async functionIssues(): Promise<string[]> {
+  private async functionIssues(run: SchemaQuery): Promise<string[]> {
     const issues: string[] = [];
     for (const def of this.functionDefs()) {
-      const res = await this.query(`SELECT p.prosrc AS body FROM pg_proc p WHERE p.oid = to_regprocedure($1)`, [
+      const res = await run(`SELECT p.prosrc AS body FROM pg_proc p WHERE p.oid = to_regprocedure($1)`, [
         def.signature,
       ]);
       const row = res.rows[0];

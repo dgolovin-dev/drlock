@@ -3,10 +3,7 @@
 Distributed reentrant locks for Node.js. Reentrancy follows a logical **context
 id** across processes, not just the current call stack.
 
-> Status: pre-1.0. The packages are not published to npm yet; this repository is
-> source-only while the API settles. Node refuses to type-strip
-> [`.ts` files under `node_modules`](https://nodejs.org/api/typescript.html#type-stripping-in-dependencies),
-> so npm packaging still needs JS output or a loader.
+> Status: pre-1.0. The API may still change between minor versions.
 >
 > This is my own view of distributed locking, shaped by production experience.
 
@@ -89,17 +86,7 @@ pool/listener instead of adding a separate Redis dependency.
 
 ## Install
 
-Packages are not on npm yet. From this workspace:
-
-```sh
-npm ci
-npm run check
-```
-
-Release packaging is not finalized. The install commands below describe the
-planned package layout; plain Node will not run `.ts` entries from
-`node_modules` without JS output or a TypeScript loader. After the first release,
-pick one backend:
+From npm:
 
 ```sh
 # Redis

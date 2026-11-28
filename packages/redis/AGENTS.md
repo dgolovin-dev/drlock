@@ -115,5 +115,6 @@ npm test --workspace @drlock/redis
 node --experimental-strip-types --test test/store.test.ts   # from this package
 ```
 
-Code is strippable TS run natively by Node (no build). Keep relative imports with
-`.ts` (or `@drlock/core`) and use `node:test` only.
+Code is strippable TS run natively by Node in dev; `npm run build` compiles to
+`dist/` for npm publishing. Keep relative imports with `.ts` (or `@drlock/core`)
+and use `node:test` only.

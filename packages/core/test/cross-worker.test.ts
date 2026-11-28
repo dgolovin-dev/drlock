@@ -2,8 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { LockManager } from '../src/lock-manager.ts';
-import { FileStore } from '../src/file.ts';
+import { LockManager, FileStore } from '@drlock/core';
 import { crossWorkerSuite, runWorker } from '../../../test-support/cross-worker-suite.ts';
 import type { CrossWorkerHarness, CrossWorkerMode, CrossWorkerResult } from '../../../test-support/cross-worker-suite.ts';
 

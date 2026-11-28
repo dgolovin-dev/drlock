@@ -1,14 +1,22 @@
 {
   "name": "@drlock/eslint-plugin",
   "version": "0.0.1",
+  "description": "ESLint rules for @drlock manual lock APIs",
   "type": "module",
+  "main": "./src/index.js",
+  "types": "./src/index.d.ts",
   "exports": {
     ".": {
       "types": "./src/index.d.ts",
+      "import": "./src/index.js",
       "default": "./src/index.js"
     }
   },
+  "files": [
+    "src"
+  ],
   "scripts": {
+    "prepublishOnly": "npm run typecheck",
     "test": "node --test test/*.test.js",
     "typecheck": "tsc -p tsconfig.json"
   },
@@ -20,5 +28,24 @@
   },
   "engines": {
     "node": ">=22.6.0"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dgolovin-dev/drlock.git",
+    "directory": "packages/eslint-plugin"
+  },
+  "bugs": {
+    "url": "https://github.com/dgolovin-dev/drlock/issues"
+  },
+  "keywords": [
+    "eslint",
+    "eslint-plugin",
+    "lock",
+    "distributed-lock"
+  ],
+  "author": "Dmitry Golovin",
+  "publishConfig": {
+    "access": "public"
   }
 }

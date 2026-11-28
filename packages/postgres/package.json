@@ -1,14 +1,23 @@
 {
   "name": "@drlock/postgres",
   "version": "0.0.1",
+  "description": "PostgreSQL store for @drlock/core",
   "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./src/index.ts",
-      "default": "./src/index.ts"
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
     }
   },
+  "files": [
+    "dist"
+  ],
   "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepublishOnly": "npm run build",
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "typecheck": "tsc -p tsconfig.json"
   },
@@ -22,5 +31,28 @@
   },
   "engines": {
     "node": ">=22.6.0"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dgolovin-dev/drlock.git",
+    "directory": "packages/postgres"
+  },
+  "bugs": {
+    "url": "https://github.com/dgolovin-dev/drlock/issues"
+  },
+  "keywords": [
+    "distributed-lock",
+    "reentrant",
+    "lock",
+    "mutex",
+    "postgres",
+    "postgresql",
+    "nodejs",
+    "typescript"
+  ],
+  "author": "Dmitry Golovin",
+  "publishConfig": {
+    "access": "public"
   }
 }

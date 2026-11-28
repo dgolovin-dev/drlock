@@ -24,7 +24,8 @@ node --experimental-strip-types --test test/lock-manager.test.ts   # one file
 ```
 
 Strippable TypeScript only (no `enum`/`namespace`/parameter properties),
-relative imports with `.ts`, `node:test` + `node:assert/strict`, no build step.
+relative imports with `.ts`, `node:test` + `node:assert/strict`. Dev runs `.ts`
+natively; `npm run build` compiles to `dist/` for npm publishing.
 
 ## Invariants
 

@@ -24,24 +24,27 @@ packages/eslint-plugin/ @drlock/eslint-plugin ESLint rules for manual lock APIs 
 test-support/           shared parameterized cross-worker suite
 ```
 
-Each runtime package: `src/` and `test/`, its own `package.json`/`tsconfig.json`,
-and it exports `./src/*.ts` directly (no build step). The ESLint plugin is the
-exception: plain ESM JS + `src/index.d.ts`, also no build.
+Each runtime package: `src/` and `test/`, its own `package.json`/`tsconfig.json`
+plus a `tsconfig.build.json`. Dev runs `.ts` natively (no build step); publishing
+compiles to `dist/` (gitignored), and `exports` points at `dist`. The ESLint
+plugin is the exception: plain ESM JS + `src/index.d.ts`, never built.
 
 ## Commands
 
 ```sh
-npm test                                  # all workspaces
+npm run build                             # tsc -> dist for core, redis, postgres (publish output)
+npm test                                  # build + all workspaces
 npm run lint                              # ESLint (incl. @drlock/require-release)
-npm run typecheck                         # all workspaces (tsc, noEmit)
-npm run check                             # typecheck + lint + tests
+npm run typecheck                         # build + all workspaces (tsc, noEmit)
+npm run check                             # build + typecheck + lint + tests
 npm test --workspace @drlock/postgres     # one package
 npm test --workspace @drlock/eslint-plugin
 node --experimental-strip-types --test packages/postgres/test/store.test.ts   # one file
 ```
 
 Tests run against embedded real binaries (`redis-memory-server`,
-`embedded-postgres`); docker is not needed. No `build`/`dist` — never introduce one.
+`embedded-postgres`); docker is not needed. `dist/` is build output only, never
+committed. `prepublishOnly` rebuilds before `npm publish`.
 
 ## Hard constraints
 

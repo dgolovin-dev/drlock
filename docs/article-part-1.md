@@ -12,9 +12,10 @@ The first version ran on one server, in one process. Inventory and game statisti
 
 ```ts
 // Worker A: player API handler
-userServer.on('shop:buy-item', async (playerId, itemId, price) => {
+userServer.on('shop:buy-item', async (playerId, itemId) => {
   await locks.runLocked(`player:${playerId}`, async () => {
     const balance = await readBalance(playerId);
+    const price = await getPrice(itemId);
     if (balance < price) throw new InsufficientFunds();
     await debit(playerId, price);    // not locked internally
     await addItem(playerId, itemId); // not locked internally
@@ -30,42 +31,45 @@ Reentrancy did not start as a feature. The first attempt was to put one lock aro
 
 ```ts
 // Worker A: purchase API handler
-userServer.on('shop:purchase', async (playerId, itemId, coins, txId) => {
+userServer.on('shop:purchase', async (playerId, storeItemId, txId) => {
   await locks.runLocked(`player:${playerId}`, async () => {
-    await checkTransaction(playerId, txId);      // re-enters lock
-    await addItem(playerId, itemId);             // re-enters lock
-    await profile.debit(playerId, coins);        // re-enters lock
+    const { itemId, coins } = await shop.getGoods(storeItemId);
+    await shop.checkTransaction(playerId, storeItemId, txId);    // re-enters lock
+    await inventory.addItem(playerId, itemId);                   // re-enters lock
+    await profile.debit(playerId, coins);                        // re-enters lock
   });
 });
 
-async checkTransaction(playerId, txId) {
+// shop.checkTransaction takes the same lock again
+async checkTransaction(playerId, storeItemId, txId) {
   await locks.runLocked(`player:${playerId}`, async () => {
     ...
   });
 }
-
 ```
 
 Without reentrancy, keeping locks on nested calls leaves two choices, and both are bad. The first is to release and reacquire the lock between steps, spelling out the sequence by hand: shop lock, check, release; profile lock, debit, release; inventory lock, grant, release. The caller can follow it, but the lock no longer covers the operation as a whole, and every new step has to remember the pattern.
 
 ```ts
 // Worker A: same purchase, without reentrancy
-userServer.on('shop:purchase', async (playerId, itemId, coins, txId) => {
-  await locks.runLocked(`player:${playerId}`, () => shop.checkTransaction(playerId, txId));
+userServer.on('shop:purchase', async (playerId, storeItemId, txId) => {
+  const { itemId, coins } = await shop.getGoods(storeItemId);
+  await locks.runLocked(`player:${playerId}`, () => shop.checkTransaction(playerId, storeItemId, txId));
   await locks.runLocked(`player:${playerId}`, () => profile.debit(playerId, coins));
   await locks.runLocked(`player:${playerId}`, () => inventory.addItem(playerId, itemId));
 });
 ```
 
-The second approach to the same purchase is to launch its parts asynchronously and let them queue on the lock. They run in whatever order they reach it. A fair lock would keep that arrival order, so the order is only as right as the arrival order — which comes from scheduling, not the business logic. Add a call, a retry, or another worker, and the sequence changes. Real-money purchases made the failure visible. The handlers looked fine; the purchase had no single owner. The shop verified the transaction, started the credit and grant asynchronously, and released the lock. The client already had the store callback, but the coins and the item still landed in either order. Profile and inventory were already waiting on the same lock; when it released, they raced. Events had no purchase context, so clients and tests rebuilt state from pieces. The refcount let the local purchase hold one lock across several steps, instead of a lock/release pair per operation.
+The second approach to the same purchase is to launch its parts asynchronously and let them queue on the lock. They run in whatever order they reach it. A fair lock would keep that arrival order, so the order is only as right as the arrival order — which comes from scheduling, not the business logic. Add a call, a retry, or another worker, and the sequence changes. Real-money purchases made the failure visible. The handlers looked fine; the purchase had no single owner. The shop checked the transaction, started the credit and grant asynchronously, and released the lock. The client already had the store callback, but the coins and the item still landed in either order. Profile and inventory were already waiting on the same lock; when it released, they raced. Events had no purchase context, so clients and tests rebuilt state from pieces. The refcount let the local purchase hold one lock across several steps, instead of a lock/release pair per operation.
 
 ```ts
 // Worker A: store callback handler
-paymentServer.on('store:paid', async (playerId, itemId, coins, txId) => {
+paymentServer.on('store:paid', async (playerId, storeItemId, txId) => {
   await locks.runLocked(`player:${playerId}`, async () => {
-    await shop.verifyStoreTransaction(txId);
-    profile.credit(playerId, coins);        // waits for the shop to release
-    inventory.addItem(playerId, itemId);  // waits for the shop to release
+    const { itemId, coins } = await shop.getGoods(storeItemId);
+    await shop.checkTransaction(playerId, storeItemId, txId);
+    profile.credit(playerId, coins);        // waits for the store to release
+    inventory.addItem(playerId, itemId);    // waits for the store to release
     // if you await without reentry, it gets stuck
   });
 });

@@ -24,10 +24,17 @@ export interface CrossWorkerHarness<T = void> {
   ): Promise<CrossWorkerResult>;
 }
 
+function tsLoaderFlags(): string[] {
+  // Native type stripping is Node 22.6+; older Node loads .ts through tsx.
+  const [major = 0, minor = 0] = process.versions.node.split('.').map(Number);
+  const nativeStrip = major > 22 || (major === 22 && minor >= 6);
+  return nativeStrip ? ['--experimental-strip-types'] : ['--import', 'tsx'];
+}
+
 /** Spawns a child, streams stdout lines, and parses its result. */
 export function runWorker(args: string[], onOutput?: (line: string) => void): Promise<CrossWorkerResult> {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, ['--experimental-strip-types', ...args], {
+    const child = spawn(process.execPath, [...tsLoaderFlags(), ...args], {
       stdio: ['ignore', 'pipe', 'inherit'],
     });
     let buffer = '';

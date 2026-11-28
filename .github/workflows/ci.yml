@@ -32,3 +32,30 @@ jobs:
 
       - run: npm ci
       - run: npm run check
+
+  compat:
+    name: compat (node 20.11)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '20.11'
+          cache: npm
+
+      - run: npm ci
+      - run: npm run build
+
+      # Node 20 has no native type stripping, so the .ts tests run through tsx.
+      # The compiled dist (built above) is exercised too: the redis/postgres
+      # suites import @drlock/core, which resolves to packages/core/dist.
+      - run: node --import tsx --test test/*.test.ts
+        working-directory: packages/core
+      - run: node --import tsx --test test/*.test.ts
+        working-directory: packages/redis
+      - run: node --import tsx --test test/*.test.ts
+        working-directory: packages/postgres
+      - run: node --test test/*.test.js
+        working-directory: packages/eslint-plugin

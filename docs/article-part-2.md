@@ -257,28 +257,8 @@ Part 1 already named where this fits and the closest prior art on Node: monolith
 
 ## See also
 
-- C. Gray and D. Cheriton, *Leases: An Efficient Fault-Tolerant Mechanism for Distributed File Cache Consistency* (1989). <https://doi.org/10.1145/74850.74870>
-- Google, *The Chubby lock service for loosely-coupled distributed systems*. <https://research.google/pubs/pub27897/>
-- etcd, *Lease API*. <https://etcd.io/docs/v3.5/learning/api/#lease-api>
-- Redis, *Lua scripting*. <https://redis.io/docs/latest/develop/interact/programmability/eval-intro/>
-- Redis, *Pub/Sub*. <https://redis.io/docs/latest/develop/interact/pubsub/>
-- PostgreSQL, *Explicit Locking*. <https://www.postgresql.org/docs/current/explicit-locking.html>
-- PostgreSQL, *NOTIFY*. <https://www.postgresql.org/docs/current/sql-notify.html>
-- PostgreSQL, *Transaction Isolation*. <https://www.postgresql.org/docs/current/transaction-iso.html>
-- Redis, *Distributed Locks with Redis* — the Redlock algorithm. <https://redis.io/docs/latest/develop/use/patterns/distributed-locks/>
-- Martin Kleppmann, *How to do distributed locking*. <https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html>
-- VictoriaMetrics, *Key concepts: histograms*. <https://docs.victoriametrics.com/victoriametrics/keyconcepts/#histogram>
-- Node.js, `fs.watch`. <https://nodejs.org/api/fs.html#fswatchfilename-options-listener>
-- `proper-lockfile` — file locks in Node. <https://www.npmjs.com/package/proper-lockfile>
-- `node-redlock` — Redlock for Node; error events and per-attempt stats. <https://github.com/mike-marcacci/node-redlock>
 - D. Zhang, B. Lynch, D. Dechev, *Fast and Scalable Queue-Based Resource Allocation Lock on Shared-Memory Multiprocessors* (MRLock). <https://doi.org/10.1007/978-3-319-03850-6_19>
-- Michael Naeem, *Coordinating Work with Advisory Locks* — PostgreSQL advisory-lock patterns. <https://blog.michaelsam94.com/postgres-advisory-locks-patterns/>
-- Apache Airflow, *Core Concepts*. <https://airflow.apache.org/docs/apache-airflow/stable/core-concepts/index.html>
-- Object Management Group, *Business Process Model and Notation (BPMN)*. <https://www.bpmn.org/>
-- Twitter, *Snowflake* (archived) — worker id, timestamp, and sequence IDs without a central counter. <https://github.com/twitter-archive/snowflake>
-- PlanetScale, *The Problem with Using a UUID Primary Key in MySQL* — width, randomness, and alternatives. <https://planetscale.com/blog/the-problem-with-using-a-uuid-primary-key-in-mysql>
 - Brandur Leach, *Identity Crisis: Sequence v. UUID as Primary Key* — 64 bits is plenty; index locality. <https://www.brandur.org/nanoglyphs/026-ids>
-- Uwe Friedrichsen, *The limits of the Saga pattern*. <https://www.ufried.com/blog/limits_of_saga_pattern/>
 - Sergiy Yevtushenko, *The Saga Is Antipattern*. <https://dzone.com/articles/the-saga-is-antipattern>
 - Oracle, *Sagas Are Great. What's the Problem?*. <https://blogs.oracle.com/database/sagas-are-great-whats-the-problem>
 - Chris Richardson, *Pattern: Saga* — drawbacks and countermeasures. <https://microservices.io/patterns/data/saga>

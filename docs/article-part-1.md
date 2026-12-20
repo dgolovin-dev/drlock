@@ -475,18 +475,10 @@ The next part starts with the lease itself: why the TTL is fixed, what the watch
 
 ## See also
 
-- Martin Kleppmann, *How to do distributed locking* — efficiency vs correctness locks, fencing tokens, the Redlock critique. <https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html>
 - Redis, *Distributed Locks with Redis* — the Redlock algorithm. <https://redis.io/docs/latest/develop/use/patterns/distributed-locks/>
 - Salvatore Sanfilippo (antirez), *Is Redlock safe?* — the other side of the fencing argument. <https://antirez.com/news/101>
-- Apache Curator, *Shared Reentrant Lock* — a ZooKeeper reentrant lock. <https://curator.apache.org/docs/recipes-shared-reentrant-lock/>
-- Redisson, *Locks and synchronizers* — reentrant, fair, MultiLock, watchdog. <https://redisson.pro/docs/data-and-services/locks-and-synchronizers/>
 - Alibaba Cloud, *Implementation Principles and Best Practices of Distributed Lock* — a practical survey. <https://www.alibabacloud.com/blog/implementation-principles-and-best-practices-of-distributed-lock_600811>
-- Microsoft, *etcd3 Mutex* — a queued mutex with a fencing token and lease keepalive. <https://github.com/microsoft/etcd3/blob/main/src/mutex.ts>
 - C. Gray and D. Cheriton, *Leases: An Efficient Fault-Tolerant Mechanism for Distributed File Cache Consistency* (1989). <https://doi.org/10.1145/74850.74870>
 - Mike Burrows, *The Chubby lock service for loosely-coupled distributed systems*. <https://research.google/pubs/pub27897/>
 - Michael Naeem, *Coordinating Work with Advisory Locks* — PostgreSQL advisory-lock patterns. <https://blog.michaelsam94.com/postgres-advisory-locks-patterns/>
-- microservices.io, *Saga*. <https://microservices.io/patterns/data/saga.html>
-- Karthik Sukumaran, *Try-Confirm/Cancel (TCC): Reserve First, Commit Later*. <https://karthiksukumaran.com/blog/try-confirm-cancel/>
-- AppScale, *2PC Alternatives: Saga vs TCC vs Outbox vs Reservation*. <https://appscale.blog/en/blog/microservices-pattern-two-phase-commit-alternatives-saga-tcc-outbox-reservation-2026>
-- Node.js, *Async context tracking* (AsyncLocalStorage). <https://nodejs.org/api/async_context.html>
 

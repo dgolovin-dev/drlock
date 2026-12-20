@@ -1,6 +1,6 @@
 # A distributed, reentrant lock for Node.js - Part 2: the lock that survived production
 
-*Fixed TTLs, all-or-nothing multi-key locks, and the machinery that keeps them honest.*
+*The production half: fixed TTLs, all-or-nothing key sets, wakeups, the store contract, and metrics.*
 
 *Code: [dgolovin-dev/drlock](https://github.com/dgolovin-dev/drlock). [Issues and PRs are welcome](https://github.com/dgolovin-dev/drlock/blob/main/CONTRIBUTING.md). Part 2*
 

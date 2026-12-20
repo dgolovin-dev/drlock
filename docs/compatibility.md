@@ -26,7 +26,7 @@ It is plain ESM JavaScript and does not need a TypeScript build step.
 | `MemoryStore` | In-process tests | One process only; tests/dev. |
 | `FileStore` | Local filesystem tests | One host and a local filesystem. NFS/object-store mounts are untested and not guaranteed. |
 | `RedisStore` | Redis 8.12 (current `redis-memory-server` download; not pinned) | Lua scripting and Pub/Sub. `ioredis` 5 is the reference client; compatible clients work through the duck-typed interface. One dedicated primary; Redis Cluster is not a target. |
-| `PostgresStore` | PostgreSQL 18.7 (embedded test binary) | `plpgsql`, `jsonb`, `FOR UPDATE`, `LISTEN/NOTIFY`, and `clock_timestamp()`. READ COMMITTED is required. Older server versions are not in the test matrix. |
+| `PostgresStore` | PostgreSQL 18.7 (embedded test binary) | `jsonb`, `FOR UPDATE`, `LISTEN/NOTIFY`, `transaction_timestamp()`, and `OLD` in `RETURNING` (PostgreSQL 18+). READ COMMITTED is required. Older server versions are not in the test matrix. |
 
 `ioredis` and `pg` are reference clients, not hard dependencies of the core. A
 custom client must satisfy the minimal exported interfaces.

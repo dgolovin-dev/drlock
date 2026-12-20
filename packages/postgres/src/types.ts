@@ -9,17 +9,18 @@ export interface PostgresStoreLogFields {
 /** `LockStore` plus schema lifecycle. */
 export interface PostgresStoreApi extends LockStore {
   /**
-   * Creates/replaces functions, creates the table if missing, and rebuilds a
-   * wrong/missing expiry index; a drifted table needs `migrateSchema()`.
+   * Creates the table if missing, rebuilds a wrong/missing expiry index, and
+   * drops legacy helper functions; a drifted table needs `migrateSchema()`.
    */
   createSchema(): Promise<void>;
 
-  /** Verifies table, expiry index, and helper functions; throws `SchemaValidationError` with all mismatches. */
+  /** Verifies the table and expiry index; throws `SchemaValidationError` with all mismatches. */
   validateSchema(): Promise<void>;
 
   /**
-   * Replaces drifted objects, then validates. A table rebuild drops its rows
-   * (in-flight locks are lost). Run from one worker at startup; others validate.
+   * Replaces drifted objects, drops legacy helper functions, then validates. A
+   * table rebuild drops its rows (in-flight locks are lost). Run from one worker
+   * at startup; others validate.
    */
   migrateSchema(): Promise<void>;
 

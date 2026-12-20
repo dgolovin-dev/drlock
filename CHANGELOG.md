@@ -3,6 +3,19 @@
 All notable changes to this project are documented here. The project is
 pre-1.0; breaking changes are possible.
 
+## 0.0.6 - 2026-12-20
+
+### Changed
+
+- `@drlock/postgres`: `acquire`/`release` now run as one sorted multi-statement
+  SQL script in a single implicit transaction instead of plpgsql helper
+  functions; schema validation covers the table and expiry index only, and
+  `createSchema()`/`migrateSchema()` drop legacy `<table>_acquire`/`_release`
+  functions. Requires PostgreSQL 18+ (`OLD` in `RETURNING`).
+
+Only `@drlock/postgres` changed in this release; the other packages stay at
+`0.0.5`.
+
 ## 0.0.5 - 2026-11-28
 
 ### Changed

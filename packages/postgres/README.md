@@ -1,8 +1,8 @@
 # @drlock/postgres
 
 PostgreSQL backend for `@drlock/core`: distributed, reentrant locks stored as table
-rows, with `LISTEN/NOTIFY` wakeup. One batch = one round-trip through a plpgsql
-helper function.
+rows, with `LISTEN/NOTIFY` wakeup. One batch = one round-trip: a sorted
+multi-statement SQL script in a single implicit transaction.
 
 ## Install
 
@@ -70,8 +70,8 @@ process.on('SIGTERM', async () => {
 
 | Method | Purpose |
 |---|---|
-| `createSchema()` | Creates/replaces functions, creates the table if missing, and rebuilds a missing/wrong expiry index; a drifted table needs `migrateSchema()`. |
-| `validateSchema()` | Throws `SchemaValidationError` listing every table/index/function mismatch. |
+| `createSchema()` | Creates the table if missing and rebuilds a missing/wrong expiry index; a drifted table needs `migrateSchema()`. |
+| `validateSchema()` | Throws `SchemaValidationError` listing every table/index mismatch. |
 | `migrateSchema()` | Drops and recreates drifted objects, then validates. |
 
 Every worker can call `migrateSchema()` at startup: it takes a per-table Postgres
@@ -86,13 +86,15 @@ the other workers validate.
 
 ## Notes
 
-- Expiry is decided entirely by PostgreSQL (`clock_timestamp()`): the SQL API
-  takes TTL in and returns remaining TTL, never absolute client time. Client clock
-  skew therefore does not affect lock validity; JS turns the remaining TTL into
-  `expiresAt` for the manager.
-- Multi-key acquire sorts keys and runs in one transaction, so row locks are
-  taken in a deterministic order and reverse-order deadlocks are avoided. This is
-  a Postgres implementation choice, not part of the `LockStore` contract:
+- Expiry is decided entirely by PostgreSQL: acquire uses `transaction_timestamp()`
+  so all keys in a batch share one deadline, while `getState`/`list`/`sweep` use
+  `clock_timestamp()`. The script takes TTL in and returns remaining TTL, never
+  absolute client time. Client clock skew therefore does not affect lock validity;
+  JS turns the remaining TTL into `expiresAt` for the manager.
+- Multi-key acquire/release sort keys and run in one multi-statement transaction,
+  so row locks are taken in a deterministic order and reverse-order deadlocks are
+  avoided. This is a Postgres implementation choice, not part of the `LockStore`
+  contract:
   per-key transactions, conditional upserts, or `NOWAIT`/`SKIP LOCKED` are
   possible with different round-trip/partial-cleanup trade-offs.
 - `acquire`/`release` require **READ COMMITTED** (PostgreSQL treats `READ
@@ -101,11 +103,11 @@ the other workers validate.
   be RC/RU. Set `isolationLevel: 'read committed'` to wrap store queries in
   `SET LOCAL TRANSACTION ISOLATION LEVEL …` and override a stricter default
   (adds `BEGIN`/`COMMIT` round-trips).
-- Schema-qualified `table` requires the schema to exist; helper functions are
-  created as `<table>_acquire` / `<table>_release` in the same schema, plus the
-  `<table>_expires_idx` index on `lock_expires_at`. Other indexes are not
-  validated: `validateSchema()` checks the expiry index definition and
-  `migrateSchema()` drops/recreates it if wrong.
+- Schema-qualified `table` requires the schema to exist. The expiry index is
+  `<table>_expires_idx` on `lock_expires_at`. Other indexes are not validated:
+  `validateSchema()` checks the expiry index definition and `migrateSchema()`
+  drops/recreates it if wrong.
+- Requires PostgreSQL 18+ (`OLD` in `RETURNING`).
 - `table` must be a simple SQL identifier or `schema.name` (letters/digits/`_`/`$`,
   each part ≤63 bytes, enough room for derived names); `channelPrefix` must be a
   simple identifier ≤30 bytes. Invalid values throw at construction (this also

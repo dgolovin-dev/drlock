@@ -1,10 +1,11 @@
 # AGENTS.md — @drlock/postgres
 
 PostgreSQL backend for `@drlock/core`. The lock is a table row; `acquire`/`release`
-each run one plpgsql helper function (one round-trip per batch), serialized by row
-locks. Wakeup is `LISTEN/NOTIFY`. Reentrancy (same context id, possibly from other
-processes) is a JSONB array of worker ids; release removes only the caller's own
-worker entry.
+each run one sorted multi-statement SQL script (one round-trip per batch, one
+implicit transaction), serialized by row locks. Requires PostgreSQL 18+ (`OLD` in
+`RETURNING`). Wakeup is `LISTEN/NOTIFY`. Reentrancy (same context id, possibly from
+other processes) is a JSONB array of worker ids; release removes only the caller's
+own worker entry.
 
 Setup and usage: see [`README.md`](README.md). Full design:
 [`docs/architecture.md`](../../docs/architecture.md).
@@ -39,20 +40,24 @@ reconnects with backoff and drives `onReconnect`. Typical use is
 - `acquire`/`release` require **READ COMMITTED** (`READ UNCOMMITTED` is
   equivalent); stricter levels raise SQLSTATE `0A000`. `SELECT … FOR UPDATE`
   under RR/SERIALIZABLE is nondeterministic.
-- All expiry decisions use the database clock (`clock_timestamp()`): acquire takes
-  only `ttlMs` and returns `remaining_ms` + `ttl_ms`; `getState`/`list`/`sweep`
-  compare against server time. No client timestamp enters SQL. JS derives
-  `expiresAt = Date.now() + remaining_ms` (same pattern as Redis), so host clock
-  skew does not affect lock validity.
-- `isolationLevel` optionally wraps each store query in a transaction with
-  `SET LOCAL TRANSACTION ISOLATION LEVEL …`, so the store works even if the pool's
-  default is stricter. It adds `BEGIN`/`COMMIT` round-trips; `null` (default)
+- All expiry decisions use the database clock: acquire uses `transaction_timestamp()`
+  (one deadline per batch) and returns `remaining_ms` + `ttl_ms`;
+  `getState`/`list`/`sweep` use `clock_timestamp()`. No client timestamp enters
+  SQL. JS derives `expiresAt = Date.now() + remaining_ms` (same pattern as Redis),
+  so host clock skew does not affect lock validity.
+- `isolationLevel` optionally wraps each store query or script in a transaction
+  with `SET LOCAL TRANSACTION ISOLATION LEVEL …`, so the store works even if the
+  pool's default is stricter. It adds `BEGIN`/`COMMIT` round-trips; `null` (default)
   leaves the connection default untouched, so that default must already be
-  READ COMMITTED/READ UNCOMMITTED (otherwise SQLSTATE `0A000`).
+  READ COMMITTED/READ UNCOMMITTED (the script's first statement raises, translated
+  to SQLSTATE `0A000`, otherwise).
+- Scripts are simple-query multi-statements (no bind params): string literals go
+  through `sqlLiteral()`. The first statement is the isolation guard; keep it
+  first so stricter isolation aborts before any DML.
 - Release is ownership-checked: wrong context/worker => `notOwner`; missing row => `notFound`.
-- Multi-key `acquire` sorts keys before locking rows (global order) to prevent
-  reverse-order deadlocks, then restores the caller's input order in the result
-  array.
+- Multi-key `acquire`/`release` sort keys before emitting statements (global
+  order) to prevent reverse-order deadlocks, then restore the caller's input order
+  in the result array.
 - `workers` is the set of worker ids; a lock is free when `workers = []`. APIs expose
   the worker ids (`workers: string[]`).
 - Release **deletes the row** when the last worker leaves. `sweep()` removes
@@ -75,13 +80,11 @@ reconnects with backoff and drives `onReconnect`. Typical use is
 
 ## Schema lifecycle
 
-- `createSchema()` — creates/replaces functions, creates the table if missing,
-  and rebuilds a missing/wrong expiry index; a drifted table needs
-  `migrateSchema()`.
+- `createSchema()` — creates the table if missing and rebuilds a missing/wrong
+  expiry index; a drifted table needs `migrateSchema()`.
 - `validateSchema()` — throws `SchemaValidationError` listing every mismatch
   (table existence/columns/PK via `pg_attribute`+`pg_constraint`; expiry index
-  validity/table/column definition; function existence by exact signature and
-  exact `prosrc` body).
+  validity/table/column definition).
 - `migrateSchema()` — replaces drifted objects, then validates. **Replacing a
   drifted table drops its rows** (in-flight locks lost).
 - `createSchema()`/`migrateSchema()` take a per-table advisory lock
@@ -90,20 +93,18 @@ reconnects with backoff and drives `onReconnect`. Typical use is
   Use `createSchema()` (no drops) / `validateSchema()` (check-only, fail fast) when
   you want tighter control, e.g. a separate migration job.
 
-Changing DDL/function SQL? Update `EXPECTED_COLUMNS` alongside `tableSql()`;
-validation compares live schema to the generated SQL automatically (columns, PK,
-expiry index, function bodies). Add a drift test.
+Changing DDL? Update `EXPECTED_COLUMNS` alongside `tableSql()`; validation compares
+live schema to the generated SQL automatically (columns, PK, expiry index). Add a
+drift test to `test/store.test.ts`.
 
 ## Naming details
 
-- Helper functions: `<table>_acquire(text[],text,text,bigint)` and
-  `<table>_release(text[],text,text,text[])`.
 - Expiry index: `<table>_expires_idx` on `(lock_expires_at)` for `sweep()`/`list()`.
 - `table`/`channelPrefix` are validated in the constructor: simple SQL
   identifiers (table may be `schema.name`), derived-name length fits 63 bytes,
   channel prefix ≤30 bytes. This prevents SQL injection via config.
 - A schema-qualified `table` (`'locks.drlock_locks'`) works if the schema already
-  exists; helper functions land in that schema.
+  exists.
 - NOTIFY channel per key: `<channelPrefix>_<sha256(key) first 32 hex chars>`.
 
 ## Tests / files

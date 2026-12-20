@@ -267,7 +267,7 @@ clients.
 | `MemoryStore` | In-process map | In-process listeners | One process; tests/dev. |
 | `FileStore` | Lockfiles + sidecar mutex | `fs.watch` + polling | Tested for processes on one host with a local filesystem. NFS/object-store mounts are untested and not guaranteed. |
 | `RedisStore` | [Lua scripts](https://redis.io/docs/latest/develop/interact/programmability/eval-intro/) | [Pub/Sub](https://redis.io/docs/latest/develop/interact/pubsub/) | Multiple machines; one dedicated Redis primary. Redis Cluster is not a target. |
-| `PostgresStore` | [Row locks](https://www.postgresql.org/docs/current/explicit-locking.html) in plpgsql functions | [`LISTEN/NOTIFY`](https://www.postgresql.org/docs/current/sql-notify.html) | Multiple machines; PostgreSQL is the clock and lock authority. |
+| `PostgresStore` | [Row locks](https://www.postgresql.org/docs/current/explicit-locking.html) in one multi-statement transaction | [`LISTEN/NOTIFY`](https://www.postgresql.org/docs/current/sql-notify.html) | Multiple machines; PostgreSQL is the clock and lock authority. |
 
 More details:
 

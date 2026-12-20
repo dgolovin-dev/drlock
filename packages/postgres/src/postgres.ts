@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { consoleLogger } from '@drlock/core';
 import { LockSubscribeUnavailableError } from '@drlock/core';
 import type { AcquireResult, LockState, LockSubscription, Logger, ReleaseResult, StoreAcquireOptions, StoreReleaseOptions } from '@drlock/core';
-import type { PostgresStoreApi, PgListener, PgPool, PgQueryResult, PostgresStoreLogFields, PostgresStoreOptions } from './types.ts';
+import type { PostgresStoreApi, PgListener, PgPool, PgPoolClient, PgQueryResult, PostgresStoreLogFields, PostgresStoreOptions } from './types.ts';
 
 /** Thrown by `validateSchema()` on a schema mismatch. */
 export class SchemaValidationError extends Error {
@@ -38,7 +38,7 @@ function assertTableName(table: string): void {
   // `<table>_expires_idx` is the longest derived suffix.
   const name = parts[parts.length - 1]!;
   if (Buffer.byteLength(name, 'utf8') + '_expires_idx'.length > MAX_IDENTIFIER_BYTES) {
-    throw new Error(`PostgresStore: table name "${name}" is too long for derived index/function names`);
+    throw new Error(`PostgresStore: table name "${name}" is too long for derived index names`);
   }
 }
 
@@ -91,12 +91,23 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/** Extracts the body from `CREATE FUNCTION … AS $$ … $$`. */
-function plpgsqlBody(sql: string): string {
-  const start = sql.indexOf('AS $$');
-  const end = sql.lastIndexOf('$$;');
-  if (start === -1 || end === -1) throw new Error('malformed function SQL');
-  return sql.slice(start + 'AS $$'.length, end);
+/** Renders a value as an escape-string literal for simple-query scripts. */
+function sqlLiteral(value: string): string {
+  return `E'${value.replaceAll('\\', '\\\\').replaceAll("'", "''")}'`;
+}
+
+function assertTtlMs(ttlMs: number): void {
+  if (!Number.isSafeInteger(ttlMs) || ttlMs < 0) {
+    throw new RangeError('PostgresStore: ttlMs must be a non-negative safe integer');
+  }
+}
+
+/** Mirrors the historical plpgsql RAISE ERRCODE '0A000'. */
+function isolationError(): Error & { code: string } {
+  return Object.assign(
+    new Error('PostgresStore requires READ COMMITTED isolation (READ UNCOMMITTED is equivalent)'),
+    { code: '0A000' },
+  );
 }
 
 function asWorkers(value: unknown): string[] {
@@ -106,10 +117,10 @@ function asWorkers(value: unknown): string[] {
 type SchemaQuery = (text: string, params?: unknown[]) => Promise<PgQueryResult>;
 
 /**
- * PostgreSQL store: a table row per lock. Acquire/release batches run one
- * plpgsql function (upsert/`FOR UPDATE`/update) under READ COMMITTED; release
- * wakes via LISTEN/NOTIFY. Join is a JSONB worker set. Schema lifecycle: see
- * `PostgresStoreApi`.
+ * PostgreSQL store: a table row per lock. Acquire/release batches run as one
+ * multi-statement script (an implicit transaction) under READ COMMITTED;
+ * release wakes via LISTEN/NOTIFY. Join is a JSONB worker set. Schema lifecycle:
+ * see `PostgresStoreApi`.
  */
 export class PostgresStore implements PostgresStoreApi {
 
@@ -161,8 +172,7 @@ export class PostgresStore implements PostgresStoreApi {
         await run(`DROP INDEX IF EXISTS ${this.indexName()}`);
         await run(this.indexSql());
       }
-      await run(this.acquireFnSql());
-      await run(this.releaseFnSql());
+      await this.dropLegacyFunctions(run);
     });
   }
 
@@ -174,7 +184,6 @@ export class PostgresStore implements PostgresStoreApi {
     const issues = [
       ...(await this.tableIssues(run)),
       ...(await this.indexIssues(run)),
-      ...(await this.functionIssues(run)),
     ];
     if (issues.length > 0) {
       throw new SchemaValidationError(`PostgresStore schema validation failed:\n- ${issues.join('\n- ')}`);
@@ -192,14 +201,19 @@ export class PostgresStore implements PostgresStoreApi {
         await run(`DROP INDEX IF EXISTS ${this.indexName()}`);
         await run(this.indexSql());
       }
-      if ((await this.functionIssues(run)).length > 0) {
-        for (const def of this.functionDefs()) {
-          await run(`DROP FUNCTION IF EXISTS ${def.signature}`);
-          await run(def.sql);
-        }
-      }
+      await this.dropLegacyFunctions(run);
       await this.validateSchemaWith(run);
     });
+  }
+
+  /** Drops helper functions left by pre-multistatement versions. */
+  private async dropLegacyFunctions(run: SchemaQuery): Promise<void> {
+    for (const signature of [
+      `${this.table}_acquire(text[],text,text,bigint)`,
+      `${this.table}_release(text[],text,text,text[])`,
+    ]) {
+      await run(`DROP FUNCTION IF EXISTS ${signature}`);
+    }
   }
 
   /** Deletes expired/orphan rows and legacy free rows. */
@@ -238,16 +252,33 @@ export class PostgresStore implements PostgresStoreApi {
   /** Query with transient-error retries (at-least-once). */
   private async query(text: string, params?: unknown[]): Promise<PgQueryResult> {
     if (this.isolationLevel === null) return this.withRetry(() => this.pool.query(text, params));
-    return this.withRetry(() => this.txQuery(text, params));
+    return this.withRetry(() => this.inTx((client) => client.query(text, params)));
+  }
+
+  /** Multi-statement simple-query script; returns one result per statement. */
+  private async queryScript(text: string): Promise<PgQueryResult[]> {
+    try {
+      return await this.withRetry(async () => {
+        const res = this.isolationLevel === null
+          ? await this.pool.query(text)
+          : await this.inTx((client) => client.query(text));
+        return Array.isArray(res) ? (res as unknown as PgQueryResult[]) : [res];
+      });
+    } catch (err) {
+      // The guard statement divides by zero on stricter isolation (plain SQL
+      // has no RAISE); report the historical SQLSTATE 0A000 instead.
+      if ((err as { code?: string } | null)?.code === '22012') throw isolationError();
+      throw err;
+    }
   }
 
   /** Transaction with a local isolation level. */
-  private async txQuery(text: string, params?: unknown[]): Promise<PgQueryResult> {
+  private async inTx<T>(fn: (client: PgPoolClient) => Promise<T>): Promise<T> {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
       await client.query(`SET LOCAL TRANSACTION ISOLATION LEVEL ${this.isolationLevel}`);
-      const res = await client.query(text, params);
+      const res = await fn(client);
       await client.query('COMMIT');
       return res;
     } catch (err) {
@@ -297,31 +328,6 @@ export class PostgresStore implements PostgresStoreApi {
     return issues;
   }
 
-  private async functionIssues(run: SchemaQuery): Promise<string[]> {
-    const issues: string[] = [];
-    for (const def of this.functionDefs()) {
-      const res = await run(`SELECT p.prosrc AS body FROM pg_proc p WHERE p.oid = to_regprocedure($1)`, [
-        def.signature,
-      ]);
-      const row = res.rows[0];
-      if (!row) {
-        issues.push(`function ${def.signature} does not exist`);
-      } else if (String(row.body) !== def.body) {
-        issues.push(`function ${def.signature} body does not match this version`);
-      }
-    }
-    return issues;
-  }
-
-  private functionDefs(): Array<{ signature: string; sql: string; body: string }> {
-    const acquire = this.acquireFnSql();
-    const release = this.releaseFnSql();
-    return [
-      { signature: `${this.table}_acquire(text[],text,text,bigint)`, sql: acquire, body: plpgsqlBody(acquire) },
-      { signature: `${this.table}_release(text[],text,text,text[])`, sql: release, body: plpgsqlBody(release) },
-    ];
-  }
-
   private indexName(): string {
     return `${this.table}_expires_idx`;
   }
@@ -347,42 +353,46 @@ export class PostgresStore implements PostgresStoreApi {
   async acquire(opts: StoreAcquireOptions): Promise<(AcquireResult | null)[]> {
     const { keys, contextId, workerId, ttlMs } = opts;
     if (keys.length === 0) return [];
+    assertTtlMs(ttlMs);
     const now = Date.now();
     // Global key order prevents reverse-order deadlocks; restore input order.
     const order = keys
       .map((key, index) => ({ key, index }))
       .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-    const res = await this.query(
-      `SELECT ord, key, ok, is_new, workers, remaining_ms, ttl_ms FROM ${this.table}_acquire($1::text[], $2, $3, $4::bigint)`,
-      [order.map((o) => o.key), contextId, workerId, ttlMs],
-    );
-    const results: (AcquireResult | null)[] = new Array(keys.length).fill(null);
-    for (const r of res.rows) {
-      const position = order[Number(r.ord) - 1];
-      if (position === undefined || !r.ok) continue;
-      results[position.index] = {
-        isNew: Boolean(r.is_new),
-        workers: asWorkers(r.workers),
-        expiresAt: now + Number(r.remaining_ms),
-        ttlMs: Number(r.ttl_ms),
+    const results = await this.queryScript(this.acquireScript(order, contextId, workerId, ttlMs));
+    if (results.length !== order.length + 1) {
+      throw new Error('PostgresStore: unexpected multi-statement result count');
+    }
+    const out: (AcquireResult | null)[] = new Array(keys.length).fill(null);
+    for (let i = 0; i < order.length; i++) {
+      const position = order[i]!;
+      const row = results[i + 1]!.rows[0];
+      if (row === undefined) continue; // busy
+      out[position.index] = {
+        isNew: Boolean(row.is_new),
+        workers: asWorkers(row.workers),
+        expiresAt: now + Number(row.remaining_ms),
+        ttlMs: Number(row.ttl_ms),
       };
     }
-    return results;
+    return out;
   }
 
   async release(opts: StoreReleaseOptions): Promise<ReleaseResult[]> {
     const { keys, contextId, workerId } = opts;
     if (keys.length === 0) return [];
-    const channels = keys.map((key) => this.channelFor(key));
-    const res = await this.query(
-      `SELECT ord, key, ok, released, reason FROM ${this.table}_release($1::text[], $2, $3, $4::text[])`,
-      [keys, contextId, workerId, channels],
-    );
-    const rows = res.rows.sort((a, b) => Number(a.ord) - Number(b.ord));
-    return rows.map((r): ReleaseResult => {
-      if (!r.ok) return r.reason as 'notOwner' | 'notFound';
-      return 'ok';
-    });
+    const order = keys
+      .map((key, index) => ({ key, index, channel: this.channelFor(key) }))
+      .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    const results = await this.queryScript(this.releaseScript(order, contextId, workerId));
+    if (results.length !== order.length + 1) {
+      throw new Error('PostgresStore: unexpected multi-statement result count');
+    }
+    const out: ReleaseResult[] = new Array(keys.length);
+    for (let i = 0; i < order.length; i++) {
+      out[order[i]!.index] = results[i + 1]!.rows[0]?.result as ReleaseResult;
+    }
+    return out;
   }
 
   async getState(key: string): Promise<LockState | null> {
@@ -488,107 +498,90 @@ export class PostgresStore implements PostgresStoreApi {
     return `${this.channelPrefix}_${hash}`;
   }
 
+  private transactionNowMsSql(): string {
+    return `(EXTRACT(EPOCH FROM transaction_timestamp()) * 1000)::bigint`;
+  }
+
+  /** Plain-SQL isolation guard: division by zero aborts the implicit transaction before any DML. */
   private isolationGuardSql(): string {
-    return `  IF lower(current_setting('transaction_isolation')) NOT IN ('read committed', 'read uncommitted') THEN
-    RAISE EXCEPTION 'PostgresStore requires READ COMMITTED isolation (READ UNCOMMITTED is equivalent), got %', current_setting('transaction_isolation') USING ERRCODE = '0A000';
-  END IF;`;
+    return `SELECT 1 / CASE WHEN lower(current_setting('transaction_isolation')) IN ('read committed', 'read uncommitted') THEN 1 ELSE 0 END AS isolation_ok;`;
   }
 
-  private acquireFnSql(): string {
-    return `CREATE OR REPLACE FUNCTION ${this.table}_acquire(p_keys text[], p_ctx text, p_worker text, p_ttl bigint)
-RETURNS TABLE(ord int, key text, ok boolean, is_new boolean, workers text[], remaining_ms bigint, ttl_ms bigint)
-LANGUAGE plpgsql
-AS $$
-DECLARE
-  i int;
-  k text;
-  r record;
-  v_now bigint;
-  v_exp bigint;
-  v_remaining bigint;
-  v_workers_json jsonb;
-  v_workers text[];
-BEGIN
-${this.isolationGuardSql()}
-  v_now := ${this.serverNowMsSql()};
-  v_exp := v_now + p_ttl;
-  FOR i IN 1..array_length(p_keys, 1) LOOP
-    k := p_keys[i];
-    INSERT INTO ${this.table} (lock_key, context_id, lock_expires_at, lock_ttl_ms, workers)
-      VALUES (k, p_ctx, v_exp, p_ttl, jsonb_build_array(p_worker))
-      ON CONFLICT (lock_key) DO NOTHING;
-    IF FOUND THEN
-      RETURN QUERY SELECT i, k, true, true, ARRAY[p_worker], p_ttl, p_ttl;
-      CONTINUE;
-    END IF;
-
-    SELECT * INTO r FROM ${this.table} WHERE lock_key = k FOR UPDATE;
-    IF NOT FOUND THEN
-      RETURN QUERY SELECT i, k, false, false, NULL::text[], 0::bigint, 0::bigint;
-      CONTINUE;
-    END IF;
-
-    IF r.context_id IS NULL OR r.lock_expires_at <= v_now THEN
-      UPDATE ${this.table} SET context_id = p_ctx, lock_expires_at = v_exp, lock_ttl_ms = p_ttl, workers = jsonb_build_array(p_worker)
-        WHERE lock_key = k;
-      RETURN QUERY SELECT i, k, true, true, ARRAY[p_worker], p_ttl, p_ttl;
-    ELSIF r.context_id = p_ctx THEN
-      IF r.workers ? p_worker THEN
-        v_workers_json := r.workers;
-      ELSE
-        v_workers_json := r.workers || jsonb_build_array(p_worker);
-        UPDATE ${this.table} SET workers = v_workers_json WHERE lock_key = k;
-      END IF;
-      v_workers := ARRAY(SELECT jsonb_array_elements_text(v_workers_json) ORDER BY 1);
-      v_remaining := GREATEST(r.lock_expires_at - v_now, 0);
-      RETURN QUERY SELECT i, k, true, false, v_workers, v_remaining, r.lock_ttl_ms;
-    ELSE
-      RETURN QUERY SELECT i, k, false, false, NULL::text[], 0::bigint, 0::bigint;
-    END IF;
-  END LOOP;
-END
-$$;`;
+  private acquireScript(
+    order: Array<{ key: string; index: number }>,
+    contextId: string,
+    workerId: string,
+    ttlMs: number,
+  ): string {
+    const now = this.transactionNowMsSql();
+    const ctx = sqlLiteral(contextId);
+    const worker = sqlLiteral(workerId);
+    const statements = order.map(({ key }) => {
+      const k = sqlLiteral(key);
+      return `/* drlock:acquire */
+INSERT INTO ${this.table} AS cur (lock_key, context_id, lock_expires_at, lock_ttl_ms, workers)
+VALUES (${k}, ${ctx}, ${now} + ${ttlMs}::bigint, ${ttlMs}::bigint, jsonb_build_array(${worker}))
+ON CONFLICT (lock_key) DO UPDATE SET
+  context_id = CASE WHEN cur.context_id IS NULL OR cur.lock_expires_at <= ${now} THEN EXCLUDED.context_id ELSE cur.context_id END,
+  lock_expires_at = CASE WHEN cur.context_id IS NULL OR cur.lock_expires_at <= ${now} THEN EXCLUDED.lock_expires_at ELSE cur.lock_expires_at END,
+  lock_ttl_ms = CASE WHEN cur.context_id IS NULL OR cur.lock_expires_at <= ${now} THEN EXCLUDED.lock_ttl_ms ELSE cur.lock_ttl_ms END,
+  workers = CASE
+    WHEN cur.context_id IS NULL OR cur.lock_expires_at <= ${now} THEN EXCLUDED.workers
+    WHEN cur.context_id = EXCLUDED.context_id THEN
+      CASE WHEN cur.workers ? ${worker} THEN cur.workers ELSE cur.workers || EXCLUDED.workers END
+    ELSE cur.workers
+  END
+WHERE cur.context_id IS NULL OR cur.lock_expires_at <= ${now} OR cur.context_id = EXCLUDED.context_id
+RETURNING
+  (OLD IS NULL OR OLD.context_id IS NULL OR OLD.lock_expires_at <= ${now}) AS is_new,
+  ARRAY(SELECT jsonb_array_elements_text(cur.workers) ORDER BY 1) AS workers,
+  GREATEST(cur.lock_expires_at - ${now}, 0) AS remaining_ms,
+  cur.lock_ttl_ms AS ttl_ms;`;
+    });
+    return [this.isolationGuardSql(), ...statements].join('\n');
   }
 
-  private releaseFnSql(): string {
-    return `CREATE OR REPLACE FUNCTION ${this.table}_release(p_keys text[], p_ctx text, p_worker text, p_channels text[])
-RETURNS TABLE(ord int, key text, ok boolean, released boolean, reason text)
-LANGUAGE plpgsql
-AS $$
-DECLARE
-  i int;
-  k text;
-  r record;
-  v_next jsonb;
-BEGIN
-${this.isolationGuardSql()}
-  FOR i IN 1..array_length(p_keys, 1) LOOP
-    k := p_keys[i];
-    SELECT * INTO r FROM ${this.table} WHERE lock_key = k FOR UPDATE;
-    IF NOT FOUND THEN
-      RETURN QUERY SELECT i, k, false, false, 'notFound';
-      CONTINUE;
-    END IF;
-    IF r.context_id IS DISTINCT FROM p_ctx THEN
-      RETURN QUERY SELECT i, k, false, false, 'notOwner';
-      CONTINUE;
-    END IF;
-    IF NOT (r.workers ? p_worker) THEN
-      RETURN QUERY SELECT i, k, false, false, 'notOwner';
-      CONTINUE;
-    END IF;
-    v_next := r.workers - p_worker;
-    IF jsonb_array_length(v_next) = 0 THEN
-      DELETE FROM ${this.table} WHERE lock_key = k;
-      PERFORM pg_notify(p_channels[i], 'released');
-      RETURN QUERY SELECT i, k, true, true, NULL;
-    ELSE
-      UPDATE ${this.table} SET workers = v_next WHERE lock_key = k;
-      RETURN QUERY SELECT i, k, true, false, NULL;
-    END IF;
-  END LOOP;
-END
-$$;`;
+  private releaseScript(
+    order: Array<{ key: string; channel: string }>,
+    contextId: string,
+    workerId: string,
+  ): string {
+    const ctx = sqlLiteral(contextId);
+    const worker = sqlLiteral(workerId);
+    const statements = order.map(({ key, channel }) => {
+      const k = sqlLiteral(key);
+      const ch = sqlLiteral(channel);
+      return `/* drlock:release */
+WITH target AS (
+  SELECT lock_key, context_id, workers
+    FROM ${this.table}
+   WHERE lock_key = ${k}
+   FOR UPDATE
+), deleted AS (
+  DELETE FROM ${this.table} t
+   USING target
+   WHERE t.lock_key = target.lock_key
+     AND target.context_id = ${ctx}
+     AND target.workers ? ${worker}
+     AND jsonb_array_length(target.workers - ${worker}) = 0
+  RETURNING t.lock_key, pg_notify(${ch}, 'released') AS notified
+), updated AS (
+  UPDATE ${this.table} t
+     SET workers = t.workers - ${worker}
+    FROM target
+   WHERE t.lock_key = target.lock_key
+     AND target.context_id = ${ctx}
+     AND target.workers ? ${worker}
+     AND jsonb_array_length(target.workers - ${worker}) > 0
+  RETURNING t.lock_key
+)
+SELECT CASE
+  WHEN EXISTS (SELECT 1 FROM deleted) OR EXISTS (SELECT 1 FROM updated) THEN 'ok'
+  WHEN EXISTS (SELECT 1 FROM target) THEN 'notOwner'
+  ELSE 'notFound'
+END AS result;`;
+    });
+    return [this.isolationGuardSql(), ...statements].join('\n');
   }
 }
 

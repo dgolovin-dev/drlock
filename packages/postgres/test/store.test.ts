@@ -274,13 +274,13 @@ test('list returns only currently acquired keys', async (t) => {
   assert.deepEqual(await s.list(), ['k2']);
 });
 
-test('acquire sorts keys for locking but returns results in input order', async (t) => {
+test('acquire and release sort keys for locking and return results in input order', async (t) => {
   const { store: s, pool, close } = await makeStore();
   t.after(() => close());
-  const sortedKeys: string[][] = [];
+  const scripts: string[] = [];
   const original = pool.query.bind(pool);
   (pool as unknown as { query: (text: string, params?: unknown[]) => Promise<unknown> }).query = async (text, params) => {
-    if (String(text).includes('_acquire(')) sortedKeys.push((params?.[0] as string[]).slice());
+    if (String(text).includes('/* drlock:')) scripts.push(String(text));
     return original(text, params);
   };
 
@@ -289,7 +289,8 @@ test('acquire sorts keys for locking but returns results in input order', async 
   expectAcquired(b);
   assert.deepEqual(a.workers, ['worker']);
   assert.deepEqual(b.workers, ['worker']);
-  assert.deepEqual(sortedKeys.at(-1), ['a', 'b']);
+  const acquireScript = scripts.find((text) => text.includes('/* drlock:acquire */'))!;
+  assert.ok(acquireScript.indexOf("E'a'") < acquireScript.indexOf("E'b'"));
 
   const [rb, ra] = await s.release({
     keys: ['b', 'a'],
@@ -298,6 +299,27 @@ test('acquire sorts keys for locking but returns results in input order', async 
   });
   assert.equal(rb, 'ok');
   assert.equal(ra, 'ok');
+  const releaseScript = scripts.find((text) => text.includes('/* drlock:release */'))!;
+  assert.ok(releaseScript.indexOf("E'a'") < releaseScript.indexOf("E'b'"));
+});
+
+test('quotes and backslashes in keys, contexts, and workers are escaped safely', async (t) => {
+  const { store: s, pool, table, close } = await makeStore();
+  t.after(() => close());
+  const key = `k'); DROP TABLE ${table}; -- \\`;
+  const contextId = `ctx' OR '1'='1\\`;
+  const workerId = `w'\\`;
+
+  const [a] = await s.acquire({ keys: [key], contextId, workerId, ttlMs: 1000 });
+  expectAcquired(a);
+  assert.deepEqual(a.workers, [workerId]);
+  const state = await s.getState(key);
+  assert.equal(state?.contextId, contextId);
+
+  const [rel] = await s.release({ keys: [key], contextId, workerId });
+  assert.equal(rel, 'ok');
+  const still = await pool.query(`SELECT to_regclass($1) IS NOT NULL AS present`, [table]);
+  assert.equal(still.rows[0]?.present, true);
 });
 
 test('batch acquire/release handles multiple keys at once', async (t) => {
@@ -366,7 +388,7 @@ test('gives up after maxAttempts and does not retry non-transient errors', async
   let errorToThrow: unknown;
   const pool: PgPool = {
     query: (text, params) => {
-      if (arm && text.includes(`${table}_acquire(`)) {
+      if (arm && text.includes('/* drlock:acquire */')) {
         attempts++;
         return Promise.reject(errorToThrow);
       }
@@ -402,7 +424,7 @@ test('retries transient connection errors', async (t) => {
   let failures = 0;
   const pool: PgPool = {
     query: (text, params) => {
-      if (arm && text.includes(`${table}_acquire(`)) {
+      if (arm && text.includes('/* drlock:acquire */')) {
         arm = false;
         failures++;
         return Promise.reject(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }));
@@ -518,17 +540,21 @@ test('validateSchema detects a missing expiry index and migrateSchema restores i
   assert.equal(res.rows[0]?.present, true);
 });
 
-test('validateSchema detects a drifted function body and migrateSchema repairs it', async (t) => {
+test('validateSchema ignores legacy helper functions and migrateSchema drops them', async (t) => {
   const { store: s, pool, table, close } = await makeStore();
   t.after(() => close());
 
-  await pool.query(`CREATE OR REPLACE FUNCTION ${table}_release(
-    p_keys text[], p_ctx text, p_worker text, p_channels text[]
-  ) RETURNS TABLE(ord int, key text, ok boolean, released boolean, reason text)
-  LANGUAGE plpgsql AS $$ BEGIN RETURN; END $$;`);
-  await assert.rejects(s.validateSchema(), isSchemaError);
+  await pool.query(`CREATE OR REPLACE FUNCTION ${table}_acquire(
+    p_keys text[], p_ctx text, p_worker text, p_ttl bigint
+  ) RETURNS int LANGUAGE sql AS 'SELECT 1'`);
+  await s.validateSchema();
   await s.migrateSchema();
   await s.validateSchema();
+
+  const res = await pool.query(`SELECT to_regprocedure($1) IS NOT NULL AS present`, [
+    `${table}_acquire(text[],text,text,bigint)`,
+  ]);
+  assert.equal(res.rows[0]?.present, false);
 
   const [a] = await s.acquire({ keys: ['k'], contextId: 'context', workerId: 'worker', ttlMs: 1000 });
   expectAcquired(a);

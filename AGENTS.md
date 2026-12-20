@@ -120,17 +120,16 @@ committed. `prepublishOnly` rebuilds before `npm publish`.
 - `PostgresStore({ pool, listener?, table?, channelPrefix?, logger?, isolationLevel? })`;
   the store never creates or closes connections. `ReconnectingPgListener` is the
   bundled reconnect-aware LISTEN adapter (`pg.Client` does not reconnect).
-- Schema lifecycle: `createSchema()` creates/replaces functions, creates the
-  table if missing, and rebuilds the expiry index. Recommended: every worker calls
+- Schema lifecycle: `createSchema()` creates the table if missing and rebuilds the
+  expiry index. Recommended: every worker calls
   `migrateSchema()` at startup — a per-table advisory lock serializes concurrent
   calls, so one migrates and the rest no-op. `createSchema()` (no drops) /
   `validateSchema()` (check-only, throws `SchemaValidationError`) are for tighter
   control. Migrating a drifted table drops its rows.
 - `table` may be schema-qualified (`'locks.drlock_locks'`); the schema must exist.
-  Helper functions are `<table>_acquire` / `<table>_release`; the expiry index is
-  `<table>_expires_idx`. `table`/`channelPrefix` are validated as simple
-  identifiers (no SQL injection via config); the expiry index definition is
-  checked by `validateSchema()` and rebuilt by `createSchema()`/`migrateSchema()`.
+  The expiry index is `<table>_expires_idx`. `table`/`channelPrefix` are validated
+  as simple identifiers (no SQL injection via config); the expiry index definition
+  is checked by `validateSchema()` and rebuilt by `createSchema()`/`migrateSchema()`.
 - NOTIFY channel: `<channelPrefix>_<sha256(key)[0:32]>`.
 - Files: `src/postgres.ts` (implementation), `src/types.ts` (interfaces incl.
   `PostgresStoreApi`), `test/store.test.ts` (contract, isolation guard, schema
@@ -139,9 +138,6 @@ committed. `prepublishOnly` rebuilds before `npm publish`.
 
 ## When changing the schema
 
-Bump nothing manually: `validateSchema()` compares live columns/PK, the expiry
-index, and each function's exact `prosrc` against the SQL generated in
-`postgres.ts`. Any change to
-`tableSql()`/`acquireFnSql()`/`releaseFnSql()` is detected automatically; update
-`EXPECTED_COLUMNS` alongside the table DDL. Add a drift test to
-`test/store.test.ts`.
+Bump nothing manually: `validateSchema()` compares live columns/PK and the expiry
+index against the SQL generated in `postgres.ts`. Update `EXPECTED_COLUMNS`
+alongside the table DDL. Add a drift test to `test/store.test.ts`.

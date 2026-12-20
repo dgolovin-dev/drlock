@@ -6,8 +6,6 @@ multi-statement SQL script in a single implicit transaction.
 
 ## Install
 
-Not published to npm yet. The commands below are the planned release layout.
-
 ```sh
 npm i @drlock/core @drlock/postgres pg
 ```

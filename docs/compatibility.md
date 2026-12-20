@@ -1,7 +1,8 @@
 # Compatibility
 
-`drlock` is pre-1.0. APIs and custom-store contracts may change between releases;
-pin a commit or version and read [CHANGELOG.md](../CHANGELOG.md).
+`drlock` follows semantic versioning from 1.0.0: compatible additions arrive in
+minor releases, and breaking API or custom-store contract changes require a
+major release. See [CHANGELOG.md](../CHANGELOG.md).
 
 ## Runtime
 
@@ -9,7 +10,7 @@ pin a commit or version and read [CHANGELOG.md](../CHANGELOG.md).
 |---|---|
 | Node.js | Published packages: `>=20.11.0` — the real runtime floor (`import.meta.filename`; `Symbol.asyncDispose` needs 20.5+). Repo dev/tests run `.ts` on Node 22.6+ natively, or through `tsx` on Node 20 (CI has a 20.11 compat job). Reference development uses Node 24. |
 | Module system | ESM only (`"type": "module"`); no CommonJS entrypoints. |
-| TypeScript | Repository sources are erasable `.ts` and run directly on Node; no `tsc` is needed at runtime. Published packages are not finalized: Node refuses to strip types under `node_modules` ([docs](https://nodejs.org/api/typescript.html#type-stripping-in-dependencies)), so they need JS output or a loader. `await using`/`Symbol.asyncDispose` typings need TypeScript 5.2+; repo checks with TypeScript 7.0.2. |
+| TypeScript | Repository sources are erasable `.ts` and run directly on Node; no `tsc` is needed at runtime. Published packages ship compiled JavaScript in `dist/` with declarations and source maps, because Node refuses to strip types under `node_modules` ([docs](https://nodejs.org/api/typescript.html#type-stripping-in-dependencies)). `await using`/`Symbol.asyncDispose` typings need TypeScript 5.2+; repo checks with TypeScript 7.0.2. |
 | Runtime APIs | `AsyncLocalStorage`, `AbortSignal`, and explicit resource management typings. |
 | Browser/edge | Not supported. The manager and stores use Node APIs. |
 | `@drlock/core` | Zero runtime dependencies. |
@@ -33,7 +34,8 @@ custom client must satisfy the minimal exported interfaces.
 
 ## Compatibility policy
 
-- Before 1.0, breaking changes may land in any release.
+- From 1.0.0, breaking API or custom-store contract changes require a major
+  release; compatible additions arrive in minor releases.
 - Custom `LockStore` implementations are the most likely to break: store
   operations, result order, and subscription readiness are part of the contract.
 - Run `npm run check` against your pinned Node version when upgrading.

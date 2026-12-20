@@ -1,7 +1,26 @@
 # Changelog
 
-All notable changes to this project are documented here. The project is
-pre-1.0; breaking changes are possible.
+All notable changes to this project are documented here. From 1.0.0, the
+packages follow semantic versioning: compatible additions arrive in minor
+releases, breaking API or custom-store contract changes require a major release.
+
+## 1.0.0 - 2026-12-20
+
+First stable release: all four packages are versioned `1.0.0` and the documented
+API follows semantic versioning.
+
+### Changed
+
+- All packages now follow semantic versioning from `1.0.0`: compatible additions
+  arrive in minor releases, breaking API or store-contract changes require a
+  major release.
+- `@drlock/postgres` includes the `0.0.6` rewrite: `acquire`/`release` run as one
+  sorted multi-statement SQL script instead of plpgsql helper functions, schema
+  validation covers only the table and expiry index, and legacy
+  `<table>_acquire`/`_release` functions are dropped. Requires PostgreSQL 18+
+  (`OLD` in `RETURNING`). `@drlock/postgres@0.0.6` is superseded by `1.0.0`.
+- `@drlock/core`, `@drlock/redis`, and `@drlock/eslint-plugin` are re-released at
+  `1.0.0` with their existing API.
 
 ## 0.0.6 - 2026-12-20
 

@@ -8,8 +8,6 @@ backends.
 
 ## Install
 
-Not published to npm yet. The commands below are the planned release layout.
-
 ```sh
 npm i @drlock/core
 # distributed stores:
@@ -17,9 +15,8 @@ npm i @drlock/redis ioredis
 npm i @drlock/postgres pg
 ```
 
-The repository sources run directly on Node 22.6+. Published packages cannot rely
-on that alone: Node refuses to type-strip `.ts` files under `node_modules`, so npm
-packaging still needs JS output or a TypeScript loader.
+Published packages ship compiled JavaScript in `dist/` and require Node 20.11+;
+the repository sources run directly on Node 22.6+.
 
 ## Quick start
 

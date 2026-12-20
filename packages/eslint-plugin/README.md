@@ -3,7 +3,8 @@
 ESLint rule for `drlock`'s manual lock API. The plugin is plain ESM JavaScript with
 hand-written types, so it runs without a build step.
 
-Not published yet; in this repo it is consumed through the npm workspace.
+Published as `@drlock/eslint-plugin`; the repository consumes it through the npm
+workspace.
 
 ## Install
 

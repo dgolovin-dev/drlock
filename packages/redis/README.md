@@ -6,8 +6,6 @@ supports it).
 
 ## Install
 
-Not published to npm yet. The commands below are the planned release layout.
-
 ```sh
 npm i @drlock/core @drlock/redis ioredis
 ```

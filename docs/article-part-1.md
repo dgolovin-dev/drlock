@@ -1,4 +1,4 @@
-# A distributed, reentrant lock for Node.js
+# A distributed, reentrant lock for Node.js - Part 1: cross-worker reentrancy and multi-key locking
 
 *The lock that grew out of the code: cross-worker reentrancy, multi-key locking, and fixed TTLs.*
 

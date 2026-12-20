@@ -280,7 +280,10 @@ Bug fixes should include a test that fails without the fix. See
 - [Security](SECURITY.md) — threat model and private reporting.
 - Package READMEs above — setup, options, failure modes, and tests per backend.
 - [Article: A distributed, reentrant lock for Node.js](docs/article-part-1.md) —
-  the design story behind this lock (Part 1).
+  the design story behind this lock (Part 1: cross-worker reentrancy and
+  multi-key locking).
+- [Article: Part 2 — the lock that survived production](docs/article-part-2.md) —
+  fixed TTLs, the watchdog, wakeups, the store contract, and metrics.
 
 ## License
 

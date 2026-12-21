@@ -11,15 +11,18 @@ const DEFAULTS = {
   pollIntervalMs: 5_000,
 } as const;
 
+/** Node's setTimeout treats delays above this as 1ms. */
+const MAX_TIMER_MS = 2_147_483_647;
+
 function assertPositiveMs(value: number, name: string): void {
-  if (!Number.isSafeInteger(value) || value <= 0) {
-    throw new RangeError(`LockManager: ${name} must be a positive integer (ms)`);
+  if (!Number.isSafeInteger(value) || value <= 0 || value > MAX_TIMER_MS) {
+    throw new RangeError(`LockManager: ${name} must be a positive integer (ms) up to ${MAX_TIMER_MS}`);
   }
 }
 
 function assertNonNegativeMs(value: number, name: string): void {
-  if (!Number.isSafeInteger(value) || value < 0) {
-    throw new RangeError(`LockManager: ${name} must be a non-negative integer (ms)`);
+  if (!Number.isSafeInteger(value) || value < 0 || value > MAX_TIMER_MS) {
+    throw new RangeError(`LockManager: ${name} must be a non-negative integer (ms) up to ${MAX_TIMER_MS}`);
   }
 }
 
@@ -85,6 +88,8 @@ export class LockManager implements LockManagerApi{
   private readonly captureTrace: () => Record<string, unknown>;
   private readonly locks = new Map<string, LockState>();
   private readonly pendingIdle: (() => void)[] = [];
+  private readonly pendingReleases = new Map<string, Promise<void>>();
+  private readonly activeStoreAcquires = new Map<string, number>();
   private closed = false;
 
   constructor(store: LockStore, options: LockManagerOptions = {}) {
@@ -286,20 +291,30 @@ export class LockManager implements LockManagerApi{
    */
   private async expireLock(key: string, lock: LockState, expiresAt: number): Promise<void> {
     lock.expiryController.abort();
+    if (this.locks.get(key) !== lock) return;
+    // Drop the local entry before the store release so a reacquire cannot join
+    // a hold that is already being released.
+    if (lock.timer !== undefined) clearTimeout(lock.timer);
+    lock.timer = undefined;
+    this.locks.delete(key);
+
     let result: ReleaseResult | 'error' = 'error';
     try {
-      const [released] = await this.store.release({
+      const releasePromise = this.store.release({
         keys: [key],
         contextId: lock.contextId,
         workerId: this.workerId,
       });
-      result = released ?? 'error';
+      const barrier = this.trackRelease([key], releasePromise);
+      try {
+        const [released] = await releasePromise;
+        result = released ?? 'error';
+      } finally {
+        await barrier;
+      }
     } catch (err) {
       this.logger.error(`could not release expired lock "${key}"`, { key, contextId: lock.contextId, err, trace: lock.trace });
     }
-    if (this.locks.get(key) !== lock) return;
-
-    this.unlinkLocalLock(key, lock);
     this.logger.warn(
       `ABNORMAL: lock "${key}" lease expired before release (store release: ${result}); the critical section exceeded ttlMs`,
       { key, contextId: lock.contextId, expiresAt, now: Date.now(), trace: lock.trace },
@@ -323,7 +338,7 @@ export class LockManager implements LockManagerApi{
       this.logger.warn('waitAllReleased() called after close(); local state was already cleared', {});
       return;
     }
-    if (this.locks.size === 0) return;
+    if (this.locks.size === 0 && this.pendingReleases.size === 0) return;
     await new Promise<void>((resolve) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const done = () => {
@@ -348,9 +363,60 @@ export class LockManager implements LockManagerApi{
   }
 
   private invokePendingIdle(): void {
-    if (this.locks.size === 0) {
+    if (this.locks.size === 0 && this.pendingReleases.size === 0) {
       const pending = this.pendingIdle.splice(0);
       for (const r of pending) r();
+    }
+  }
+
+  private incActiveAcquire(keys: string[]): void {
+    for (const key of keys) this.activeStoreAcquires.set(key, (this.activeStoreAcquires.get(key) ?? 0) + 1);
+  }
+
+  private decActiveAcquire(keys: string[]): void {
+    for (const key of keys) {
+      const next = (this.activeStoreAcquires.get(key) ?? 0) - 1;
+      if (next > 0) this.activeStoreAcquires.set(key, next);
+      else this.activeStoreAcquires.delete(key);
+    }
+  }
+
+  /** Registers a barrier so a new acquire waits for an in-flight store release. */
+  private trackRelease(keys: string[], promise: Promise<unknown>): Promise<void> {
+    const barrier = promise.then(() => undefined, () => undefined);
+    for (const key of keys) this.pendingReleases.set(key, barrier);
+    void barrier.finally(() => {
+      for (const key of keys) {
+        if (this.pendingReleases.get(key) === barrier) this.pendingReleases.delete(key);
+      }
+      this.invokePendingIdle();
+    });
+    return barrier;
+  }
+
+  private async waitForPendingReleases(keys: string[]): Promise<void> {
+    for (;;) {
+      const barriers = [...new Set(keys.map((key) => this.pendingReleases.get(key)).filter((p): p is Promise<void> => p !== undefined))];
+      if (barriers.length === 0) return;
+      await Promise.all(barriers);
+    }
+  }
+
+  private async releaseStoreKeys(keys: string[], contextId: string, trace: Record<string, unknown>, skipHeld: boolean): Promise<void> {
+    const target = skipHeld
+      ? keys.filter((key) => !this.locks.has(key) && (this.activeStoreAcquires.get(key) ?? 0) === 0)
+      : keys;
+    if (target.length === 0) return;
+    try {
+      const releasePromise = this.store.release({ keys: target, contextId, workerId: this.workerId });
+      const barrier = this.trackRelease(target, releasePromise);
+      try {
+        await releasePromise;
+      } finally {
+        await barrier;
+      }
+    } catch (err) {
+      this.logger.error('could not release locks acquired after acquire timeout', { contextId, err, trace });
     }
   }
 
@@ -376,6 +442,7 @@ export class LockManager implements LockManagerApi{
     while (true) {
       if (this.closed) throw new LockManagerClosedError();
       const acquired: Array<{ key: string; lock: LockState }> = [];
+      const localHits: Array<{ key: string; lock: LockState }> = [];
       let failedKey: string | undefined;
 
       // Local hits reenter; the rest go to the store in one batch.
@@ -388,6 +455,7 @@ export class LockManager implements LockManagerApi{
           if (ttlMs > lock.ttlMs) {
             this.logger.warn(`nested acquire of "${key}" requests a longer TTL (${ttlMs}ms) than the parent (${lock.ttlMs}ms)`, { key, contextId, trace });
           }
+          localHits.push({ key, lock });
           acquired.push({ key, lock });
         } else {
           if (lock !== undefined && lock.contextId === contextId) {
@@ -403,14 +471,36 @@ export class LockManager implements LockManagerApi{
       }
 
       if (storeKeys.length > 0) {
+        await this.waitForPendingReleases(storeKeys);
+        if (this.closed) {
+          await this.rollbackLocalHits(localHits, contextId, trace);
+          throw new LockManagerClosedError();
+        }
         if (Date.now() >= deadline) {
+          await this.rollbackLocalHits(localHits, contextId, trace);
           this.reporter.acquireFailed?.({ key: storeKeys[0]!, contextId, workerId: this.workerId, reason: 'timeout', trace });
           throw new LockAcquireTimeoutError(storeKeys[0]!);
         }
-        const pending = this.store.acquire({ keys: storeKeys, contextId, workerId: this.workerId, ttlMs });
-        const raced = await this.raceStoreAcquire(pending, deadline);
+        let pending: Promise<(AcquireResult | null)[]>;
+        try {
+          pending = this.store.acquire({ keys: storeKeys, contextId, workerId: this.workerId, ttlMs });
+        } catch (err) {
+          await this.rollbackLocalHits(localHits, contextId, trace);
+          throw err;
+        }
+        this.incActiveAcquire(storeKeys);
+        const settle = (): void => { this.decActiveAcquire(storeKeys); };
+        void pending.then(settle, settle);
+        let raced: 'timeout' | (AcquireResult | null)[];
+        try {
+          raced = await this.raceStoreAcquire(pending, deadline);
+        } catch (err) {
+          await this.rollbackLocalHits(localHits, contextId, trace);
+          throw err;
+        }
         if (raced === 'timeout') {
           this.releaseLateAcquire(storeKeys, contextId, pending, trace);
+          await this.rollbackLocalHits(localHits, contextId, trace);
           this.reporter.acquireFailed?.({
             key: storeKeys[0]!,
             contextId,
@@ -423,32 +513,52 @@ export class LockManager implements LockManagerApi{
         const results = raced;
         if (this.closed) {
           const releasable = results
-            .map((res, i) => (res === null ? undefined : { key: storeKeys[i]! }))
-            .filter((entry): entry is { key: string } => entry !== undefined);
-          if (releasable.length > 0) {
-            try {
-              await this.store.release({
-                keys: releasable.map((e) => e.key),
-                contextId,
-                workerId: this.workerId,
-              });
-            } catch (err) {
-              this.logger.error('could not release locks acquired while closing', { contextId, err, trace });
-            }
-          }
+            .map((res, i) => (res === null ? undefined : storeKeys[i]!))
+            .filter((key): key is string => key !== undefined);
+          await this.releaseStoreKeys(releasable, contextId, trace, false);
+          await this.rollbackLocalHits(localHits, contextId, trace);
           throw new LockManagerClosedError();
         }
         if (Date.now() >= deadline) {
-          void this.releaseResults(storeKeys, contextId, results, trace);
+          const releasable = results
+            .map((res, i) => (res === null ? undefined : storeKeys[i]!))
+            .filter((key): key is string => key !== undefined);
+          await this.releaseStoreKeys(releasable, contextId, trace, true);
+          await this.rollbackLocalHits(localHits, contextId, trace);
           this.reporter.acquireFailed?.({ key: storeKeys[0]!, contextId, workerId: this.workerId, reason: 'timeout', trace });
           throw new LockAcquireTimeoutError(storeKeys[0]!);
         }
+        const storeResultsToRelease: string[] = [];
         for (let i = 0; i < storeKeys.length; i++) {
           const key = storeKeys[i]!;
           const res = results[i]!;
           if (res === null) {
-            failedKey = key;
-            break;
+            failedKey ??= key;
+            continue;
+          }
+          if (res.expiresAt <= Date.now()) {
+            failedKey ??= key;
+            storeResultsToRelease.push(key);
+            continue;
+          }
+          const existing = this.locks.get(key);
+          if (existing !== undefined && existing.contextId === contextId && existing.expiresAt > Date.now()) {
+            existing.count += 1;
+            this.onContextUsed(contextId);
+            if (ttlMs > existing.ttlMs) {
+              this.logger.warn(`nested acquire of "${key}" requests a longer TTL (${ttlMs}ms) than the parent (${existing.ttlMs}ms)`, { key, contextId, trace });
+            }
+            acquired.push({ key, lock: existing });
+            continue;
+          }
+          if (existing !== undefined && existing.contextId !== contextId && existing.expiresAt > Date.now()) {
+            failedKey ??= key;
+            storeResultsToRelease.push(key);
+            continue;
+          }
+          if (existing !== undefined) {
+            existing.expiryController.abort();
+            this.unlinkLocalLock(key, existing);
           }
           const acquiredAt = Date.now();
           const lock: LockState = {
@@ -469,6 +579,9 @@ export class LockManager implements LockManagerApi{
             this.logger.warn(`nested acquire of "${key}" requests a longer TTL (${ttlMs}ms) than the parent (${res.ttlMs}ms)`, { key, contextId, trace });
           }
           acquired.push({ key, lock });
+        }
+        if (storeResultsToRelease.length > 0) {
+          await this.releaseStoreKeys(storeResultsToRelease, contextId, trace, false);
         }
       }
 
@@ -538,31 +651,25 @@ export class LockManager implements LockManagerApi{
     trace: Record<string, unknown>,
   ): void {
     void pending
-      .then((results) => this.releaseResults(keys, contextId, results, trace))
+      .then((results) => {
+        const acquiredKeys = results
+          .map((res, i) => (res === null ? undefined : keys[i]!))
+          .filter((key): key is string => key !== undefined);
+        return this.releaseStoreKeys(acquiredKeys, contextId, trace, true);
+      })
       .catch((err) => {
         this.logger.error('late acquire failed after timeout', { contextId, err, trace });
       });
   }
 
-  private async releaseResults(
-    keys: string[],
+  private async rollbackLocalHits(
+    localHits: Array<{ key: string; lock: LockState }>,
     contextId: string,
-    results: (AcquireResult | null)[],
     trace: Record<string, unknown>,
   ): Promise<void> {
-    const entries = results
-      .map((res, i) => (res === null ? undefined : { key: keys[i]! }))
-      .filter((entry): entry is { key: string } => entry !== undefined);
-    if (entries.length === 0) return;
-    try {
-      await this.store.release({
-        keys: entries.map((e) => e.key),
-        contextId,
-        workerId: this.workerId,
-      });
-    } catch (err) {
-      this.logger.error('could not release locks acquired after acquire timeout', { contextId, err, trace });
-    }
+    if (localHits.length === 0) return;
+    const expected = new Map(localHits.map(({ key, lock }) => [key, lock]));
+    await this.releaseKeys(localHits.map(({ key }) => key), contextId, 'warn', trace, expected);
   }
 
   private async waitKey(key: string, deadline: number, abortSignal: AbortSignal | undefined, trace: Record<string, unknown>): Promise<void> {
@@ -628,6 +735,7 @@ export class LockManager implements LockManagerApi{
 
   private async releaseKeys(keys: string[], contextId: string, onNotOwner: ReleaseOnNotOwner | undefined, trace: Record<string, unknown>, expected: Map<string, LockState>): Promise<void> {
     const storeKeys: string[] = [];
+    const storeLocks: LockState[] = [];
     const outcomes: Array<{ key: string; outcome: 'released' | 'acquired' | 'notOwner' | 'notFound'; acquiredAt?: number; ttlMs?: number }> = [];
 
     for (const key of keys) {
@@ -645,25 +753,35 @@ export class LockManager implements LockManagerApi{
         lock.count -= 1;
         outcomes.push({ key, outcome: 'acquired' });
       } else {
+        // Drop local ownership before awaiting the store so a concurrent
+        // same-context acquire cannot join a hold that is already releasing.
+        if (lock.timer !== undefined) {
+          clearTimeout(lock.timer);
+          lock.timer = undefined;
+        }
+        this.locks.delete(key);
         storeKeys.push(key);
+        storeLocks.push(lock);
       }
     }
 
     if (storeKeys.length > 0) {
-      const results = await this.store.release({ keys: storeKeys, contextId, workerId: this.workerId });
+      let results: ReleaseResult[];
+      const releasePromise = this.store.release({ keys: storeKeys, contextId, workerId: this.workerId });
+      const barrier = this.trackRelease(storeKeys, releasePromise);
+      try {
+        results = await releasePromise;
+      } finally {
+        await barrier;
+      }
       for (let i = 0; i < storeKeys.length; i++) {
         const key = storeKeys[i]!;
-        const lock = this.locks.get(key);
+        const lock = storeLocks[i]!;
         const res = results[i]!;
         if (res !== 'ok') {
           outcomes.push({ key, outcome: res });
         } else {
-          if (lock !== undefined && lock.timer !== undefined) clearTimeout(lock.timer);
-          const acquiredAt = lock?.acquiredAt;
-          const ttlMs = lock?.ttlMs;
-          this.locks.delete(key);
-          this.invokePendingIdle();
-          outcomes.push({ key, outcome: 'released', acquiredAt, ttlMs });
+          outcomes.push({ key, outcome: 'released', acquiredAt: lock.acquiredAt, ttlMs: lock.ttlMs });
         }
       }
     }

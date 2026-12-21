@@ -515,4 +515,145 @@ test('runLocked reenters a key acquired by a multilock in the same context', asy
   });
 });
 
+test('TTLs above the setTimeout limit are rejected', async () => {
+  assert.throws(() => new LockManager(new MemoryStore(), { ttlMs: 2_147_483_648 }), /ttlMs/);
+  const locks = makeLocks();
+  await assert.rejects(locks.acquire('k', { ttlMs: 2_147_483_648 }), /ttlMs/);
+  await locks.close();
+});
+
+test('tryAcquire releases later results when an earlier key is busy', async () => {
+  const locks = makeLocks();
+  const held = await locks.runInContext('ctxA', () => locks.acquire('b'));
+  const result = await locks.runInContext('ctxB', () => locks.tryAcquire(['b', 'a']));
+  assert.equal(result, undefined);
+  assert.equal(await locks.getLockInfo('a'), null);
+  await held.release();
+  await locks.close();
+});
+
+test('concurrent same-context acquires keep both holds until both release', async () => {
+  const store = new MemoryStore();
+  const locks = new LockManager(store, { ttlMs: 1000 });
+  const [first, second] = await locks.runInContext('ctx', () => Promise.all([locks.acquire('k'), locks.acquire('k')]));
+  await first.release();
+  assert.ok(await locks.getLockInfo('k'));
+  await second.release();
+  assert.equal(await locks.getLockInfo('k'), null);
+  await locks.close();
+});
+
+test('acquire waits for an in-flight release before reacquiring the key', async () => {
+  const store = new MemoryStore();
+  const release = store.release.bind(store);
+  let openGate!: () => void;
+  const gate = new Promise<void>((resolve) => { openGate = resolve; });
+  let releaseStarted!: () => void;
+  const started = new Promise<void>((resolve) => { releaseStarted = resolve; });
+  let delayFirstRelease = true;
+  store.release = async (opts) => {
+    if (delayFirstRelease) {
+      delayFirstRelease = false;
+      releaseStarted();
+      await gate;
+    }
+    return release(opts);
+  };
+  const locks = new LockManager(store, { ttlMs: 1000 });
+  const lease = await locks.runInContext('ctx', () => locks.acquire('k'));
+  const releasing = lease.release();
+  await started;
+  let acquired = false;
+  const nextPromise = locks.runInContext('ctx', () => locks.acquire('k')).then((next) => {
+    acquired = true;
+    return next;
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(acquired, false);
+  openGate();
+  await releasing;
+  const next = await nextPromise;
+  assert.ok(await locks.getLockInfo('k'));
+  await next.release();
+  assert.equal(await locks.getLockInfo('k'), null);
+  await locks.close();
+});
+
+test('watchdog release cannot delete a reacquired lock', async () => {
+  const store = new MemoryStore();
+  const release = store.release.bind(store);
+  let openGate!: () => void;
+  const gate = new Promise<void>((resolve) => { openGate = resolve; });
+  let releaseStarted!: () => void;
+  const started = new Promise<void>((resolve) => { releaseStarted = resolve; });
+  let blockRelease = true;
+  store.release = async (opts) => {
+    if (blockRelease) {
+      blockRelease = false;
+      releaseStarted();
+      await gate;
+    }
+    return release(opts);
+  };
+  const locks = new LockManager(store, { ttlMs: 10, logger: { warn() {}, error() {} } });
+  const lease = await locks.runInContext('ctx', () => locks.acquire('k'));
+  await started;
+  const nextPromise = locks.runInContext('ctx', () => locks.acquire('k'));
+  openGate();
+  const next = await nextPromise;
+  assert.ok(await locks.getLockInfo('k'));
+  await next.release();
+  assert.equal(await locks.getLockInfo('k'), null);
+  await lease.release('ignore');
+  await locks.close();
+});
+
+test('late acquire cleanup does not release a newer same-key hold', async () => {
+  const store = new MemoryStore();
+  const acquire = store.acquire.bind(store);
+  let openGate!: () => void;
+  const gate = new Promise<void>((resolve) => { openGate = resolve; });
+  let calls = 0;
+  store.acquire = async (opts) => {
+    const result = await acquire(opts);
+    if (++calls === 1) await gate;
+    return result;
+  };
+  const locks = new LockManager(store, { ttlMs: 1000, acquireTimeoutMs: 10, logger: { warn() {}, error() {} } });
+  await assert.rejects(locks.runInContext('ctx', () => locks.acquire('k')), LockAcquireTimeoutError);
+  const lease = await locks.runInContext('ctx', () => locks.acquire('k'));
+  openGate();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(await locks.getLockInfo('k'));
+  await lease.release();
+  assert.equal(await locks.getLockInfo('k'), null);
+  await locks.close();
+});
+
+test('expired store acquire results are released instead of leased', async () => {
+  const store = new MemoryStore();
+  const acquire = store.acquire.bind(store);
+  store.acquire = async (opts) => (await acquire(opts)).map((res) => (res === null ? null : { ...res, expiresAt: Date.now() - 1 }));
+  const locks = new LockManager(store, { ttlMs: 1000 });
+  const lease = await locks.runInContext('ctx', () => locks.tryAcquire('k'));
+  assert.equal(lease, undefined);
+  assert.equal(await store.getState('k'), null);
+  await locks.close();
+});
+
+test('a failed multi-key store acquire rolls back local reentry counts', async () => {
+  const store = new MemoryStore();
+  const acquire = store.acquire.bind(store);
+  store.acquire = async (opts) => {
+    if (opts.keys.includes('b')) throw new Error('store down');
+    return acquire(opts);
+  };
+  const locks = new LockManager(store, { ttlMs: 1000, acquireTimeoutMs: 100 });
+  const lease = await locks.runInContext('ctx', () => locks.acquire('a'));
+  await assert.rejects(locks.runInContext('ctx', () => locks.acquire(['a', 'b'])), /store down/);
+  await lease.release();
+  assert.equal(await locks.getLockInfo('a'), null);
+  await locks.close();
+});
+
 

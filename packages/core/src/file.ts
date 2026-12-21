@@ -1,11 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { watch } from 'node:fs';
-import { mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { link, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { consoleLogger } from './logger.ts';
 import type { AcquireResult, FileStoreLogFields, LockState, LockStore, LockSubscription, Logger, ReleaseResult, StoreAcquireOptions, StoreReleaseOptions } from './types.ts';
 
 type FileRecord = { contextId: string; workers: string[]; expiresAt: number; ttlMs: number };
+
+class MutexLostError extends Error {
+  constructor(file: string) {
+    super(`FileStore: mutex ownership lost for "${file}"`);
+    this.name = 'MutexLostError';
+  }
+}
 
 /** Default age after which a sidecar mutex is considered stale. */
 const DEFAULT_MUTEX_STALE_MS = 10_000;
@@ -30,8 +37,6 @@ function defaultUnescape(stored: string): string {
   return Buffer.from(stored, 'base64url').toString('utf8');
 }
 
-type LocalEntry = { contextId: string; expiresAt: number; ttlMs: number; workers: string[] };
-
 /**
  * Filesystem store for processes on one host. Reentrancy is local; join (a
  * shared context id) adds worker ids to the lockfile. Mutations are serialized
@@ -44,7 +49,6 @@ export class FileStore implements LockStore {
   private readonly dir: string;
   private readonly transform: (key: string) => string;
   private readonly untransform: (stored: string) => string;
-  private readonly local = new Map<string, LocalEntry>();
   private readonly listeners = new Map<string, Set<() => void>>();
   private readonly logger: Logger<FileStoreLogFields>;
   private readonly mutexStaleMs: number;
@@ -69,18 +73,12 @@ export class FileStore implements LockStore {
   }
 
   private async acquireOne(key: string, contextId: string, workerId: string, ttlMs: number): Promise<AcquireResult | null> {
-    const local = this.local.get(key);
-    if (local && local.contextId === contextId && local.expiresAt > Date.now()) {
-      if (!local.workers.includes(workerId)) local.workers.push(workerId);
-      return { isNew: false, workers: [...local.workers].sort(), expiresAt: local.expiresAt, ttlMs: local.ttlMs };
-    }
-    if (local) this.local.delete(key);
-
     await mkdir(this.dir, { recursive: true });
     const file = this.fileFor(key);
 
-    // Mutations of an existing lockfile are serialized by the sidecar mutex.
-    return this.withFileLock(file, async () => {
+    // File is authoritative: no in-memory fast path, so a join always
+    // persists the worker id before another worker can release.
+    return this.withFileLock(file, async (assertOwned) => {
       const now = Date.now();
       const expiresAt = now + ttlMs;
       const rec = await this.read(file);
@@ -89,15 +87,15 @@ export class FileStore implements LockStore {
         const workers = [...rec.workers];
         if (!workers.includes(workerId)) workers.push(workerId);
         workers.sort();
+        await assertOwned();
         await this.writeAtomic(file, JSON.stringify({ contextId: rec.contextId, workers, expiresAt: rec.expiresAt, ttlMs: rec.ttlMs }));
-        this.local.set(key, { contextId, expiresAt: rec.expiresAt, ttlMs: rec.ttlMs, workers });
         return { isNew: false, workers, expiresAt: rec.expiresAt, ttlMs: rec.ttlMs };
       }
       if (rec && rec.expiresAt > now) return null;
 
       // Fresh acquire: no file, stale, or corrupt.
+      await assertOwned();
       await this.writeAtomic(file, JSON.stringify({ contextId, workers: [workerId], expiresAt, ttlMs }));
-      this.local.set(key, { contextId, expiresAt, ttlMs, workers: [workerId] });
       return { isNew: true, workers: [workerId], expiresAt, ttlMs };
     });
   }
@@ -112,34 +110,24 @@ export class FileStore implements LockStore {
   private async releaseOne(key: string, contextId: string, workerId: string): Promise<ReleaseResult> {
     // The file is authoritative; mutate under the mutex.
     const file = this.fileFor(key);
-    return this.withFileLock(file, async () => {
+    return this.withFileLock(file, async (assertOwned) => {
       const rec = await this.read(file);
-      if (!rec) {
-        this.local.delete(key);
-        return 'notFound';
-      }
-      if (rec.contextId !== contextId) {
-        this.local.delete(key);
-        return 'notOwner';
-      }
+      if (!rec) return 'notFound';
+      if (rec.contextId !== contextId) return 'notOwner';
 
       const workers = [...rec.workers];
       const index = workers.indexOf(workerId);
-      if (index === -1) {
-        this.local.delete(key);
-        return 'notOwner';
-      }
+      if (index === -1) return 'notOwner';
       workers.splice(index, 1);
 
+      await assertOwned();
       if (workers.length === 0) {
         await rm(file, { force: true });
-        this.local.delete(key);
         this.notify(key);
         return 'ok';
       }
 
       await this.writeAtomic(file, JSON.stringify({ contextId: rec.contextId, workers, expiresAt: rec.expiresAt, ttlMs: rec.ttlMs }));
-      this.local.delete(key);
       return 'ok';
     });
   }
@@ -194,8 +182,12 @@ export class FileStore implements LockStore {
     for (const name of names) {
       if (!name.endsWith('.lock')) continue;
       const file = path.join(this.dir, name);
-      const rec = await this.read(file);
-      if (rec !== null && rec.expiresAt > now) keys.push(this.untransform(name.slice(0, -'.lock'.length)));
+      try {
+        const rec = await this.read(file);
+        if (rec !== null && rec.expiresAt > now) keys.push(this.untransform(name.slice(0, -'.lock'.length)));
+      } catch {
+        // Unreadable file: skip it rather than failing the whole listing.
+      }
     }
     return keys;
   }
@@ -219,16 +211,22 @@ export class FileStore implements LockStore {
       } else if (name.endsWith('.lock')) {
         // Expiry comes from the record (no heartbeat); remove under the mutex
         // so it cannot race a join/release.
-        await this.withFileLock(file, async () => {
-          const rec = await this.read(file);
-          if (!rec || rec.expiresAt <= now) await rm(file, { force: true }).catch(() => {});
-        });
+        try {
+          await this.withFileLock(file, async (assertOwned) => {
+            const rec = await this.read(file);
+            if (!rec || rec.expiresAt <= now) {
+              await assertOwned();
+              await rm(file, { force: true }).catch(() => {});
+            }
+          });
+        } catch {
+          // Unreadable file: leave it in place for the next sweep.
+        }
       }
     }
   }
 
   async close(): Promise<void> {
-    this.local.clear();
     this.listeners.clear();
     this.watcher?.close();
     this.watcher = null;
@@ -239,9 +237,19 @@ export class FileStore implements LockStore {
   }
 
   private async read(file: string): Promise<FileRecord | null> {
+    let raw: string;
     try {
-      const parsed = JSON.parse(await readFile(file, 'utf8')) as Partial<FileRecord>;
-      if (typeof parsed.contextId !== 'string' || !Array.isArray(parsed.workers)) return null;
+      raw = await readFile(file, 'utf8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      this.logger.warn(`could not read lock file "${file}"`, { file, err });
+      throw err;
+    }
+    try {
+      const parsed = JSON.parse(raw) as Partial<FileRecord> | null;
+      if (parsed === null || typeof parsed !== 'object' || typeof parsed.contextId !== 'string' || !Array.isArray(parsed.workers)) {
+        return null;
+      }
       return {
         contextId: parsed.contextId,
         workers: parsed.workers,
@@ -249,8 +257,7 @@ export class FileStore implements LockStore {
         ttlMs: Number(parsed.ttlMs),
       };
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-      this.logger.warn(`could not read lock file "${file}"`, { file, err });
+      this.logger.warn(`could not parse lock file "${file}"`, { file, err });
       return null;
     }
   }
@@ -277,7 +284,7 @@ export class FileStore implements LockStore {
    * contention, clears stale mutexes, and unlinks only the mutex it owns
    * (same dev/ino).
    */
-  private async withMutex<T>(mutexFile: string, fn: () => Promise<T>): Promise<T> {
+  private async withMutex<T>(mutexFile: string, fn: (assertOwned: () => Promise<void>) => Promise<T>): Promise<T> {
     for (;;) {
       let fh: Awaited<ReturnType<typeof open>>;
       try {
@@ -291,13 +298,27 @@ export class FileStore implements LockStore {
 
       let dev: number | undefined;
       let ino: number | undefined;
+      let heartbeat: ReturnType<typeof setInterval> | undefined;
+      const heartbeatMs = Math.max(10, Math.min(1_000, Math.floor(this.mutexStaleMs / 3)));
+      const assertOwned = async (): Promise<void> => {
+        const cur = await stat(mutexFile);
+        if (cur.dev !== dev || cur.ino !== ino) throw new MutexLostError(mutexFile);
+      };
       try {
         const st = await fh.stat();
         dev = st.dev;
         ino = st.ino;
         await fh.writeFile(`${process.pid}:${randomUUID()}`);
-        return await fn();
+        heartbeat = setInterval(() => {
+          void fh.utimes(new Date(), new Date()).catch(() => {});
+        }, heartbeatMs);
+        heartbeat.unref?.();
+        return await fn(assertOwned);
+      } catch (err) {
+        if (err instanceof MutexLostError) continue;
+        throw err;
       } finally {
+        if (heartbeat !== undefined) clearInterval(heartbeat);
         try {
           await fh.close();
         } catch (err) {
@@ -308,7 +329,7 @@ export class FileStore implements LockStore {
     }
   }
 
-  private withFileLock<T>(file: string, fn: () => Promise<T>): Promise<T> {
+  private withFileLock<T>(file: string, fn: (assertOwned: () => Promise<void>) => Promise<T>): Promise<T> {
     return this.withMutex(`${file}.mutex`, fn);
   }
 
@@ -327,7 +348,27 @@ export class FileStore implements LockStore {
       const st = await stat(file);
       if (Date.now() - st.mtimeMs <= this.mutexStaleMs) return;
       const cur = await stat(file);
-      if (cur.dev === st.dev && cur.ino === st.ino) await rm(file, { force: true });
+      if (cur.dev !== st.dev || cur.ino !== st.ino) return;
+      const quarantine = `${file}.stale-${process.pid}-${randomUUID()}`;
+      try {
+        await rename(file, quarantine);
+      } catch {
+        return;
+      }
+      try {
+        const moved = await stat(quarantine);
+        if (moved.dev === st.dev && moved.ino === st.ino) {
+          await rm(quarantine, { force: true }).catch(() => {});
+          return;
+        }
+        // A fresh mutex replaced the stale one between stat and rename.
+        // Restore it without clobbering another owner; the fresh owner also
+        // checks ownership before mutating, so a lost mutex can only retry.
+        await link(quarantine, file).catch(() => {});
+        await rm(quarantine, { force: true }).catch(() => {});
+      } catch {
+        await rm(quarantine, { force: true }).catch(() => {});
+      }
     } catch {
       // Already gone.
     }

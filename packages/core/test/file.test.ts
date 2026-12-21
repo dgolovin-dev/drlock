@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { FileStore } from '../src/file.ts';
@@ -254,6 +254,41 @@ test('list uses the custom key decoder and skips expired lockfiles', async () =>
 test('FileStore requires both key codec functions', async () => {
   await assert.rejects(async () => new FileStore({ dir: '/tmp/x', keyTransformer: (k) => k }), /keyUntransformer/);
   await assert.rejects(async () => new FileStore({ dir: '/tmp/x', keyUntransformer: (s) => s }), /keyTransformer/);
+});
+
+test('join persists both workers on the same FileStore instance', async () => {
+  const { store, dir } = await makeStore();
+  try {
+    const [a] = await store.acquire({ keys: ['k'], contextId: 'ctx', workerId: 'worker-A', ttlMs: 1000 });
+    expectAcquired(a);
+    const [b] = await store.acquire({ keys: ['k'], contextId: 'ctx', workerId: 'worker-B', ttlMs: 1000 });
+    expectAcquired(b);
+    assert.equal(b.isNew, false);
+    assert.deepEqual(b.workers, ['worker-A', 'worker-B']);
+
+    const [relA] = await store.release({ keys: ['k'], contextId: 'ctx', workerId: 'worker-A' });
+    assert.equal(relA, 'ok');
+    const state = await store.getState('k');
+    assert.ok(state);
+    assert.deepEqual(state.workers, ['worker-B']);
+
+    const [relB] = await store.release({ keys: ['k'], contextId: 'ctx', workerId: 'worker-B' });
+    assert.equal(relB, 'ok');
+    assert.equal(await store.getState('k'), null);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('unreadable lockfile does not look like a free lock', async () => {
+  const { store, dir } = await makeStore();
+  try {
+    const file = path.join(dir, `${Buffer.from('k').toString('base64url')}.lock`);
+    await mkdir(file);
+    await assert.rejects(store.acquire({ keys: ['k'], contextId: 'ctx', workerId: 'h1', ttlMs: 1000 }));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test('manager watchdog force-releases an expired lockfile', async () => {

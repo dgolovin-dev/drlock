@@ -9,7 +9,7 @@
 Distributed reentrant locks for Node.js. Reentrancy follows a logical **context
 id** across processes, not just the current call stack.
 
-> Status: 1.0.0. The API follows semantic versioning: compatible additions arrive
+> Status: 1.0.1. The API follows semantic versioning: compatible additions arrive
 > in minor releases, breaking changes require a major release.
 >
 > This is my own view of distributed locking, shaped by production experience.

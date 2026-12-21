@@ -4,23 +4,40 @@ All notable changes to this project are documented here. From 1.0.0, the
 packages follow semantic versioning: compatible additions arrive in minor
 releases, breaking API or custom-store contract changes require a major release.
 
-## Unreleased
+## 1.0.1 - 2026-12-21
+
+Patch release for `@drlock/core`, `@drlock/redis`, and `@drlock/postgres`.
+`@drlock/eslint-plugin` is unchanged and remains `1.0.0`.
 
 ### Fixed
 
-- `@drlock/core`: hardened concurrent/expired/late acquire and release ordering
-  with per-key generations, active-acquire accounting, and local-hit validation;
-  reject or clamp timer values above `2_147_483_647` ms; keep `__proto__` lock
-  names as own properties in `getLockInfoAll()`.
-- `@drlock/core` `FileStore`: roll back partial multi-key acquisition on later-key
-  errors; encode unpaired UTF-16 surrogates injectively (`u16~` prefix, UTF-16LE);
-  create new directories/files with modes `0700`/`0600`; recheck mutex ownership
-  before atomic rename.
+- `@drlock/core` lock ordering: process every result in a multi-key store
+  response, merge concurrent same-context acquisitions instead of overwriting
+  their local state, and roll back local reentry counts when an acquire fails or
+  times out. Release/expiry now use per-key barriers, active-acquire accounting,
+  and per-key generations so stale, expired, or late store results cannot return
+  an invalid lease or delete a newer holder's store record. Reentered local keys
+  are revalidated after awaits, and `watchdog` timers cannot wrap on large TTLs.
+- `@drlock/core` validation/introspection: reject timer values above
+  `2_147_483_647` ms (`ttlMs`, `acquireTimeoutMs`, `pollIntervalMs`), clamp the
+  watchdog delay, and keep lock names such as `__proto__` as ordinary own
+  properties in `getLockInfoAll()`.
+- `@drlock/core` `FileStore`: remove the in-memory fast path so a join is
+  persisted before another worker can release; propagate non-`ENOENT` read
+  errors instead of treating a live lock as free; add mutex heartbeat,
+  `dev/ino` ownership checks, quarantine-based stale cleanup, and an ownership
+  recheck immediately before atomic rename; roll back partial multi-key
+  acquisition when a later key throws; encode unpaired UTF-16 surrogates
+  injectively (`u16~` prefix + UTF-16LE); create new directories/files with modes
+  `0700`/`0600`.
 - `@drlock/redis`/`@drlock/postgres`: stop leaking backend subscriptions when
-  `subscribe()` gets an already-aborted signal, is aborted during `SUBSCRIBE`/
-  `LISTEN`, fails, or the store closes; clean up per channel.
-- Documented FileStore's best-effort sidecar-mutex limitation (stale cleanup is
-  independent of lease TTL; paused-owner mutation race remains without OS locks).
+  `subscribe()` receives an already-aborted signal, is aborted during
+  `SUBSCRIBE`/`LISTEN`, fails, or the store closes; clean up only this store's
+  channels (per-channel `UNSUBSCRIBE`/`UNLISTEN`, never `UNLISTEN *`).
+- Documentation: describe the FileStore sidecar mutex as best-effort (stale
+  cleanup is independent of lease TTL; a paused-owner mutation race remains
+  without OS file locks), update subscribe semantics, timer limits, permissions,
+  key encoding, and add regression-test coverage for the fixes above.
 
 ## 1.0.0 - 2026-12-20
 

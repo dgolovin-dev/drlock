@@ -29,11 +29,37 @@ export interface FileStoreOptions {
   mutexStaleMs?: number;
 }
 
+const UTF16_KEY_PREFIX = 'u16~';
+
+function hasUnpairedSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+        continue;
+      }
+      return true;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) return true;
+  }
+  return false;
+}
+
 function defaultEscape(key: string): string {
+  // UTF-8 replaces unpaired surrogates with U+FFFD; encode their UTF-16 code
+  // units losslessly under a prefix that cannot collide with base64url.
+  if (hasUnpairedSurrogate(key)) {
+    return UTF16_KEY_PREFIX + Buffer.from(key, 'utf16le').toString('base64url');
+  }
   return Buffer.from(key).toString('base64url');
 }
 
 function defaultUnescape(stored: string): string {
+  if (stored.startsWith(UTF16_KEY_PREFIX)) {
+    return Buffer.from(stored.slice(UTF16_KEY_PREFIX.length), 'base64url').toString('utf16le');
+  }
   return Buffer.from(stored, 'base64url').toString('utf8');
 }
 
@@ -68,12 +94,24 @@ export class FileStore implements LockStore {
   async acquire(opts: StoreAcquireOptions): Promise<(AcquireResult | null)[]> {
     const { keys, contextId, workerId, ttlMs } = opts;
     const results: (AcquireResult | null)[] = [];
-    for (const key of keys) results.push(await this.acquireOne(key, contextId, workerId, ttlMs));
-    return results;
+    try {
+      for (const key of keys) results.push(await this.acquireOne(key, contextId, workerId, ttlMs));
+      return results;
+    } catch (err) {
+      for (let i = 0; i < results.length; i++) {
+        if (results[i] === null) continue;
+        try {
+          await this.releaseOne(keys[i]!, contextId, workerId);
+        } catch {
+          // Best-effort rollback; keep the original acquire error.
+        }
+      }
+      throw err;
+    }
   }
 
   private async acquireOne(key: string, contextId: string, workerId: string, ttlMs: number): Promise<AcquireResult | null> {
-    await mkdir(this.dir, { recursive: true });
+    await mkdir(this.dir, { recursive: true, mode: 0o700 });
     const file = this.fileFor(key);
 
     // File is authoritative: no in-memory fast path, so a join always
@@ -87,15 +125,13 @@ export class FileStore implements LockStore {
         const workers = [...rec.workers];
         if (!workers.includes(workerId)) workers.push(workerId);
         workers.sort();
-        await assertOwned();
-        await this.writeAtomic(file, JSON.stringify({ contextId: rec.contextId, workers, expiresAt: rec.expiresAt, ttlMs: rec.ttlMs }));
+        await this.writeAtomic(file, JSON.stringify({ contextId: rec.contextId, workers, expiresAt: rec.expiresAt, ttlMs: rec.ttlMs }), assertOwned);
         return { isNew: false, workers, expiresAt: rec.expiresAt, ttlMs: rec.ttlMs };
       }
       if (rec && rec.expiresAt > now) return null;
 
       // Fresh acquire: no file, stale, or corrupt.
-      await assertOwned();
-      await this.writeAtomic(file, JSON.stringify({ contextId, workers: [workerId], expiresAt, ttlMs }));
+      await this.writeAtomic(file, JSON.stringify({ contextId, workers: [workerId], expiresAt, ttlMs }), assertOwned);
       return { isNew: true, workers: [workerId], expiresAt, ttlMs };
     });
   }
@@ -120,20 +156,20 @@ export class FileStore implements LockStore {
       if (index === -1) return 'notOwner';
       workers.splice(index, 1);
 
-      await assertOwned();
       if (workers.length === 0) {
+        await assertOwned();
         await rm(file, { force: true });
         this.notify(key);
         return 'ok';
       }
 
-      await this.writeAtomic(file, JSON.stringify({ contextId: rec.contextId, workers, expiresAt: rec.expiresAt, ttlMs: rec.ttlMs }));
+      await this.writeAtomic(file, JSON.stringify({ contextId: rec.contextId, workers, expiresAt: rec.expiresAt, ttlMs: rec.ttlMs }), assertOwned);
       return 'ok';
     });
   }
 
   async subscribe(key: string, signal: AbortSignal): Promise<LockSubscription> {
-    await mkdir(this.dir, { recursive: true });
+    await mkdir(this.dir, { recursive: true, mode: 0o700 });
     let resolveAwake!: () => void;
     const awakePromise = new Promise<void>((resolve) => { resolveAwake = resolve; });
 
@@ -267,11 +303,12 @@ export class FileStore implements LockStore {
     if (set) for (const cb of set) cb();
   }
 
-  /** Atomic write via temp + rename. */
-  private async writeAtomic(file: string, data: string): Promise<void> {
+  /** Atomic write via temp + rename, re-checking mutex ownership right before publishing. */
+  private async writeAtomic(file: string, data: string, assertOwned: () => Promise<void>): Promise<void> {
     const tmp = `${file}.tmp-${process.pid}-${randomUUID()}`;
     try {
-      await writeFile(tmp, data);
+      await writeFile(tmp, data, { mode: 0o600 });
+      await assertOwned();
       await rename(tmp, file);
     } catch (err) {
       await rm(tmp, { force: true }).catch(() => {});
@@ -288,7 +325,7 @@ export class FileStore implements LockStore {
     for (;;) {
       let fh: Awaited<ReturnType<typeof open>>;
       try {
-        fh = await open(mutexFile, 'wx');
+        fh = await open(mutexFile, 'wx', 0o600);
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
         await this.clearStale(mutexFile);

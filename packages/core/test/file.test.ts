@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { FileStore } from '../src/file.ts';
@@ -286,8 +286,92 @@ test('unreadable lockfile does not look like a free lock', async () => {
     const file = path.join(dir, `${Buffer.from('k').toString('base64url')}.lock`);
     await mkdir(file);
     await assert.rejects(store.acquire({ keys: ['k'], contextId: 'ctx', workerId: 'h1', ttlMs: 1000 }));
+    await assert.rejects(store.getState('k'));
+    await store.sweep();
+    assert.equal((await stat(file)).isDirectory(), true);
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('multi-key acquire rolls back earlier keys when a later key fails', async () => {
+  const { store, dir } = await makeStore();
+  try {
+    const longKey = 'x'.repeat(400);
+    await assert.rejects(
+      store.acquire({ keys: ['ok', longKey], contextId: 'ctx', workerId: 'h1', ttlMs: 1000 }),
+      (err: NodeJS.ErrnoException) => err.code === 'ENAMETOOLONG',
+    );
+    assert.equal(await store.getState('ok'), null);
+    const [next] = await store.acquire({ keys: ['ok'], contextId: 'other', workerId: 'h2', ttlMs: 1000 });
+    expectAcquired(next);
+    await store.release({ keys: ['ok'], contextId: 'other', workerId: 'h2' });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('default key encoding distinguishes unpaired surrogates from replacement characters', async () => {
+  const { store, dir } = await makeStore();
+  try {
+    const loneSurrogate = '\ud800';
+    const replacement = '\ufffd';
+    const [a] = await store.acquire({ keys: [loneSurrogate], contextId: 'ctxA', workerId: 'w1', ttlMs: 1000 });
+    expectAcquired(a);
+    const [b] = await store.acquire({ keys: [replacement], contextId: 'ctxB', workerId: 'w2', ttlMs: 1000 });
+    expectAcquired(b);
+    assert.deepEqual((await store.list()).sort(), [loneSurrogate, replacement].sort());
+    assert.equal((await store.getState(loneSurrogate))!.contextId, 'ctxA');
+    assert.equal((await store.getState(replacement))!.contextId, 'ctxB');
+    await store.release({ keys: [loneSurrogate], contextId: 'ctxA', workerId: 'w1' });
+    await store.release({ keys: [replacement], contextId: 'ctxB', workerId: 'w2' });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('getLockInfoAll keeps a __proto__ FileStore key as an own property', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'drlock-'));
+  const store = new FileStore({ dir });
+  const locks = new LockManager(store, { ttlMs: 1000, logger: { warn() {}, error() {} } });
+  try {
+    const lease = await locks.runInContext('ctx', () => locks.acquire('__proto__'));
+    const all = await locks.getLockInfoAll();
+    assert.equal(Object.getPrototypeOf(all), Object.prototype);
+    assert.deepEqual(Object.keys(all), ['__proto__']);
+    assert.equal(JSON.parse(JSON.stringify(all)).__proto__.contextId, 'ctx');
+    await lease.release();
+  } finally {
+    await locks.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('store directory, lock files, and mutex files use owner-only permissions', { skip: process.platform === 'win32' }, async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'drlock-perm-'));
+  const dir = path.join(root, 'nested', 'store');
+  const store = new FileStore({ dir });
+  try {
+    const [a] = await store.acquire({ keys: ['k'], contextId: 'ctx', workerId: 'h1', ttlMs: 1000 });
+    expectAcquired(a);
+    const dirMode = (await stat(dir)).mode & 0o777;
+    assert.equal(dirMode, 0o700);
+    const lockName = (await readdir(dir)).find((name) => name.endsWith('.lock'));
+    assert.ok(lockName);
+    const lockMode = (await stat(path.join(dir, lockName))).mode & 0o777;
+    assert.equal(lockMode, 0o600);
+
+    const mutex = path.join(dir, 'm.lock.mutex');
+    const internals = store as unknown as {
+      withMutex<T>(file: string, fn: (assertOwned: () => Promise<void>) => Promise<T>): Promise<T>;
+    };
+    await internals.withMutex(mutex, async () => {
+      const mutexMode = (await stat(mutex)).mode & 0o777;
+      assert.equal(mutexMode, 0o600);
+    });
+    await store.release({ keys: ['k'], contextId: 'ctx', workerId: 'h1' });
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });
 

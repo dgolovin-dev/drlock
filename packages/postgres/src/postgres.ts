@@ -129,6 +129,8 @@ export class PostgresStore implements PostgresStoreApi {
   private readonly table: string;
   private readonly channelPrefix: string;
   private readonly listeners = new Map<string, Set<() => void>>();
+  private readonly readyChannels = new Set<string>();
+  private readonly pendingSubscribes = new Map<string, Promise<void>>();
   private readonly maxAttempts: number;
   private readonly retryDelayMs: number;
   private readonly isolationLevel: 'read committed' | 'read uncommitted' | null;
@@ -427,54 +429,105 @@ export class PostgresStore implements PostgresStoreApi {
     if (!this.listener) {
       throw new LockSubscribeUnavailableError('PostgresStore.subscribe() is unavailable: no listener is configured');
     }
+    if (signal.aborted) return { awakePromise: Promise.resolve() };
 
+    const listener = this.listener;
     const channel = this.channelFor(key);
-    const isNew = !this.listeners.has(channel);
-
     let set = this.listeners.get(channel);
     if (!set) {
       set = new Set();
       this.listeners.set(channel, set);
-      if (!this.notificationAttached) {
-        this.listener.on('notification', this.notificationHandler);
-        this.notificationAttached = true;
-        this.reconnectUnsub = this.listener.onReconnect?.(this.reconnectHandler);
-      }
+    }
+    if (!this.notificationAttached) {
+      listener.on('notification', this.notificationHandler);
+      this.notificationAttached = true;
+      this.reconnectUnsub = listener.onReconnect?.(this.reconnectHandler);
     }
 
-    const awakePromise = new Promise<void>((resolve) => {
-      const onReleased = () => { cleanup(); resolve(); };
-      const onAbort = () => { cleanup(); resolve(); };
-      const cleanup = () => {
-        set.delete(onReleased);
-        if (set.size === 0) {
-          this.listeners.delete(channel);
-          this.listener!.query(`UNLISTEN ${channel}`).catch((err) => this.logger.error(`UNLISTEN failed for channel "${channel}"`, { channel, err }));
-          if (this.listeners.size === 0 && this.notificationAttached) {
-            this.listener!.off('notification', this.notificationHandler);
-            this.notificationAttached = false;
-            this.reconnectUnsub?.();
-            this.reconnectUnsub = undefined;
-          }
-        }
-        signal.removeEventListener('abort', onAbort);
-      };
+    let resolveAwake!: () => void;
+    const awakePromise = new Promise<void>((resolve) => { resolveAwake = resolve; });
+    let cleanedUp = false;
+    const onReleased = (): void => { cleanup(); resolveAwake(); };
+    const onAbort = (): void => { cleanup(); resolveAwake(); };
+    const cleanup = (): void => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      set.delete(onReleased);
+      signal.removeEventListener('abort', onAbort);
+      if (set.size === 0) {
+        if (this.listeners.get(channel) === set) this.listeners.delete(channel);
+        this.deactivateChannelIfIdle(channel);
+      }
+    };
 
-      set.add(onReleased);
-      if (signal.aborted) onAbort();
-      else signal.addEventListener('abort', onAbort, { once: true });
-    });
+    set.add(onReleased);
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
 
-    // Register the resolver before LISTEN so a racing event is not lost.
-    if (isNew) await this.withRetry(() => this.listener!.query(`LISTEN ${channel}`));
+    let subscribePromise = this.pendingSubscribes.get(channel);
+    if (subscribePromise === undefined && !this.readyChannels.has(channel)) {
+      subscribePromise = this.startChannelSubscription(channel);
+    }
+    try {
+      // Register the resolver before LISTEN so a racing event is not lost.
+      if (subscribePromise !== undefined) await subscribePromise;
+    } catch (err) {
+      cleanup();
+      throw err;
+    }
 
     return { awakePromise };
   }
 
   async close(): Promise<void> {
+    const channels = new Set<string>([...this.listeners.keys(), ...this.readyChannels]);
     this.listeners.clear();
-    if (this.listener && this.notificationAttached) {
-      this.listener.off('notification', this.notificationHandler);
+    for (const channel of channels) {
+      if (!this.readyChannels.delete(channel)) continue;
+      try {
+        await this.listener!.query(`UNLISTEN ${channel}`);
+      } catch (err) {
+        this.logger.error(`UNLISTEN failed for channel "${channel}"`, { channel, err });
+      }
+    }
+    this.maybeDetachHandler();
+  }
+
+  private startChannelSubscription(channel: string): Promise<void> {
+    const listener = this.listener!;
+    const started = (async () => {
+      await this.withRetry(() => listener.query(`LISTEN ${channel}`));
+      if (this.listeners.has(channel)) {
+        this.readyChannels.add(channel);
+        return;
+      }
+      // Listeners may have aborted/closed while LISTEN was in flight.
+      try {
+        await listener.query(`UNLISTEN ${channel}`);
+      } catch (err) {
+        this.logger.error(`UNLISTEN failed for channel "${channel}"`, { channel, err });
+      }
+      this.maybeDetachHandler();
+    })();
+    this.pendingSubscribes.set(channel, started);
+    const clearPending = (): void => {
+      if (this.pendingSubscribes.get(channel) === started) this.pendingSubscribes.delete(channel);
+    };
+    void started.then(clearPending, clearPending);
+    return started;
+  }
+
+  private deactivateChannelIfIdle(channel: string): void {
+    if (this.listeners.has(channel)) return;
+    if (this.readyChannels.delete(channel)) {
+      this.listener!.query(`UNLISTEN ${channel}`).catch((err) => this.logger.error(`UNLISTEN failed for channel "${channel}"`, { channel, err }));
+    }
+    this.maybeDetachHandler();
+  }
+
+  private maybeDetachHandler(): void {
+    if (this.listeners.size === 0 && this.notificationAttached) {
+      this.listener!.off('notification', this.notificationHandler);
       this.notificationAttached = false;
       this.reconnectUnsub?.();
       this.reconnectUnsub = undefined;
@@ -489,6 +542,7 @@ export class PostgresStore implements PostgresStoreApi {
 
   private reconnectHandler = (): void => {
     // LISTEN was lost: wake waiters to re-check; re-LISTEN lazily.
+    this.readyChannels.clear();
     for (const set of this.listeners.values()) for (const cb of set) cb();
   };
 

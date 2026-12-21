@@ -44,6 +44,45 @@ class IoredisSubscriber implements RedisSubscriber {
   }
 }
 
+class ControlledSubscriber implements RedisSubscriber {
+  readonly calls: string[] = [];
+  subscribeGate: Promise<void> | undefined;
+  subscribeFailure: Error | undefined;
+  subscribeStarted: (() => void) | undefined;
+  private readonly messageListeners = new Set<(channel: string, message: string) => void>();
+
+  async subscribe(channel: string): Promise<void> {
+    this.calls.push(`subscribe:${channel}`);
+    this.subscribeStarted?.();
+    if (this.subscribeGate) await this.subscribeGate;
+    if (this.subscribeFailure) throw this.subscribeFailure;
+  }
+
+  async unsubscribe(channel: string): Promise<void> {
+    this.calls.push(`unsubscribe:${channel}`);
+  }
+
+  on(event: 'message', listener: (channel: string, message: string) => void): unknown {
+    this.messageListeners.add(listener);
+    return this;
+  }
+
+  off(event: 'message', listener: (channel: string, message: string) => void): unknown {
+    this.messageListeners.delete(listener);
+    return this;
+  }
+
+  onReconnect(): () => void {
+    return () => {};
+  }
+
+  get messageListenerCount(): number {
+    return this.messageListeners.size;
+  }
+}
+
+const silentLogger = { warn() {}, error() {} };
+
 let redisUrl: string;
 let stopRedis: () => Promise<void>;
 
@@ -365,6 +404,89 @@ test('subscribe resolves on abort', async (t) => {
   const { awakePromise } = await s.subscribe('k', ac.signal);
   ac.abort();
   await awakePromise;
+});
+
+test('subscribe with a pre-aborted signal does not SUBSCRIBE', async () => {
+  const subscriber = new ControlledSubscriber();
+  const store = new RedisStore({
+    client: {} as RedisCommandClient,
+    subscriber,
+    channelPrefix: 'ch:',
+    logger: silentLogger,
+  });
+  const ac = new AbortController();
+  ac.abort();
+  const { awakePromise } = await store.subscribe('k', ac.signal);
+  await awakePromise;
+  assert.deepEqual(subscriber.calls, []);
+  assert.equal(subscriber.messageListenerCount, 0);
+  await store.close();
+  assert.deepEqual(subscriber.calls, []);
+});
+
+test('abort while SUBSCRIBE is in flight unsubscribes after it completes', async () => {
+  const subscriber = new ControlledSubscriber();
+  let openGate!: () => void;
+  subscriber.subscribeGate = new Promise<void>((resolve) => { openGate = resolve; });
+  let started!: () => void;
+  const startedPromise = new Promise<void>((resolve) => { started = resolve; });
+  subscriber.subscribeStarted = started;
+  const store = new RedisStore({
+    client: {} as RedisCommandClient,
+    subscriber,
+    channelPrefix: 'ch:',
+    logger: silentLogger,
+  });
+  const ac = new AbortController();
+  const subscribePromise = store.subscribe('k', ac.signal);
+  await startedPromise;
+  ac.abort();
+  openGate();
+  const { awakePromise } = await subscribePromise;
+  await awakePromise;
+  assert.deepEqual(subscriber.calls, ['subscribe:ch:k', 'unsubscribe:ch:k']);
+  assert.equal(subscriber.messageListenerCount, 0);
+  await store.close();
+  assert.deepEqual(subscriber.calls, ['subscribe:ch:k', 'unsubscribe:ch:k']);
+});
+
+test('failed SUBSCRIBE cleans up local listener state', async () => {
+  const subscriber = new ControlledSubscriber();
+  subscriber.subscribeFailure = new Error('subscribe failed');
+  const store = new RedisStore({
+    client: {} as RedisCommandClient,
+    subscriber,
+    channelPrefix: 'ch:',
+    logger: silentLogger,
+  });
+  const ac = new AbortController();
+  await assert.rejects(store.subscribe('k', ac.signal), /subscribe failed/);
+  assert.deepEqual(subscriber.calls, ['subscribe:ch:k']);
+  assert.equal(subscriber.messageListenerCount, 0);
+  ac.abort();
+  await store.close();
+  assert.deepEqual(subscriber.calls, ['subscribe:ch:k']);
+});
+
+test('close unsubscribes only this store\'s channels', async () => {
+  const subscriber = new ControlledSubscriber();
+  const store = new RedisStore({
+    client: {} as RedisCommandClient,
+    subscriber,
+    channelPrefix: 'ch:',
+    logger: silentLogger,
+  });
+  const acA = new AbortController();
+  const acB = new AbortController();
+  await store.subscribe('a', acA.signal);
+  await store.subscribe('b', acB.signal);
+  await store.close();
+  assert.deepEqual(subscriber.calls, [
+    'subscribe:ch:a',
+    'subscribe:ch:b',
+    'unsubscribe:ch:a',
+    'unsubscribe:ch:b',
+  ]);
 });
 
 test('reserved-looking keys are ordinary lock keys', async (t) => {

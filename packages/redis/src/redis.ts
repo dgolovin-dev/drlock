@@ -159,6 +159,8 @@ export class RedisStore implements LockStore {
   private readonly keyPrefix: string;
   private readonly channelPrefix: string;
   private readonly listeners = new Map<string, Set<() => void>>();
+  private readonly readyChannels = new Set<string>();
+  private readonly pendingSubscribes = new Map<string, Promise<void>>();
   private readonly loadedScripts = new Set<ScriptKind>();
   private readonly maxAttempts: number;
   private readonly retryDelayMs: number;
@@ -227,53 +229,105 @@ export class RedisStore implements LockStore {
     if (!this.subscriber) {
       throw new LockSubscribeUnavailableError('RedisStore.subscribe() is unavailable: no subscriber is configured');
     }
+    if (signal.aborted) return { awakePromise: Promise.resolve() };
 
+    const subscriber = this.subscriber;
     const channel = this.channelFor(key);
-    const isNew = !this.listeners.has(channel);
-
     let set = this.listeners.get(channel);
     if (!set) {
       set = new Set();
       this.listeners.set(channel, set);
-      if (!this.handlerAttached) {
-        this.subscriber.on('message', this.messageHandler);
-        this.handlerAttached = true;
-        this.reconnectUnsub = this.subscriber.onReconnect?.(this.reconnectHandler);
-      }
+    }
+    if (!this.handlerAttached) {
+      subscriber.on('message', this.messageHandler);
+      this.handlerAttached = true;
+      this.reconnectUnsub = subscriber.onReconnect?.(this.reconnectHandler);
     }
 
-    const awakePromise = new Promise<void>((resolve) => {
-      const onReleased = () => { cleanup(); resolve(); };
-      const onAbort = () => { cleanup(); resolve(); };
-      const cleanup = () => {
-        set.delete(onReleased);
-        if (set.size === 0) {
-          this.listeners.delete(channel);
-          this.subscriber!.unsubscribe(channel).catch((err) => this.logger.error(`unsubscribe failed for channel "${channel}"`, { channel, err }));
-          if (this.listeners.size === 0 && this.handlerAttached) {
-            this.subscriber!.off('message', this.messageHandler);
-            this.handlerAttached = false;
-            this.reconnectUnsub?.();
-            this.reconnectUnsub = undefined;
-          }
-        }
-        signal.removeEventListener('abort', onAbort);
-      };
-      set.add(onReleased);
-      if (signal.aborted) onAbort();
-      else signal.addEventListener('abort', onAbort, { once: true });
-    });
+    let resolveAwake!: () => void;
+    const awakePromise = new Promise<void>((resolve) => { resolveAwake = resolve; });
+    let cleanedUp = false;
+    const onReleased = (): void => { cleanup(); resolveAwake(); };
+    const onAbort = (): void => { cleanup(); resolveAwake(); };
+    const cleanup = (): void => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      set.delete(onReleased);
+      signal.removeEventListener('abort', onAbort);
+      if (set.size === 0) {
+        if (this.listeners.get(channel) === set) this.listeners.delete(channel);
+        this.deactivateChannelIfIdle(channel);
+      }
+    };
 
-    // Register the resolver before SUBSCRIBE so a racing event is not lost.
-    if (isNew) await this.withRetry(() => this.subscriber!.subscribe(channel));
+    set.add(onReleased);
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+
+    let subscribePromise = this.pendingSubscribes.get(channel);
+    if (subscribePromise === undefined && !this.readyChannels.has(channel)) {
+      subscribePromise = this.startChannelSubscription(channel);
+    }
+    try {
+      // Register the resolver before SUBSCRIBE so a racing event is not lost.
+      if (subscribePromise !== undefined) await subscribePromise;
+    } catch (err) {
+      cleanup();
+      throw err;
+    }
 
     return { awakePromise };
   }
 
   async close(): Promise<void> {
+    const channels = new Set<string>([...this.listeners.keys(), ...this.readyChannels]);
     this.listeners.clear();
-    if (this.subscriber && this.handlerAttached) {
-      this.subscriber.off('message', this.messageHandler);
+    for (const channel of channels) {
+      if (!this.readyChannels.delete(channel)) continue;
+      try {
+        await this.subscriber!.unsubscribe(channel);
+      } catch (err) {
+        this.logger.error(`unsubscribe failed for channel "${channel}"`, { channel, err });
+      }
+    }
+    this.maybeDetachHandler();
+  }
+
+  private startChannelSubscription(channel: string): Promise<void> {
+    const subscriber = this.subscriber!;
+    const started = (async () => {
+      await this.withRetry(() => subscriber.subscribe(channel));
+      if (this.listeners.has(channel)) {
+        this.readyChannels.add(channel);
+        return;
+      }
+      // Listeners may have aborted/closed while SUBSCRIBE was in flight.
+      try {
+        await subscriber.unsubscribe(channel);
+      } catch (err) {
+        this.logger.error(`unsubscribe failed for channel "${channel}"`, { channel, err });
+      }
+      this.maybeDetachHandler();
+    })();
+    this.pendingSubscribes.set(channel, started);
+    const clearPending = (): void => {
+      if (this.pendingSubscribes.get(channel) === started) this.pendingSubscribes.delete(channel);
+    };
+    void started.then(clearPending, clearPending);
+    return started;
+  }
+
+  private deactivateChannelIfIdle(channel: string): void {
+    if (this.listeners.has(channel)) return;
+    if (this.readyChannels.delete(channel)) {
+      this.subscriber!.unsubscribe(channel).catch((err) => this.logger.error(`unsubscribe failed for channel "${channel}"`, { channel, err }));
+    }
+    this.maybeDetachHandler();
+  }
+
+  private maybeDetachHandler(): void {
+    if (this.listeners.size === 0 && this.handlerAttached) {
+      this.subscriber!.off('message', this.messageHandler);
       this.handlerAttached = false;
       this.reconnectUnsub?.();
       this.reconnectUnsub = undefined;
@@ -288,6 +342,7 @@ export class RedisStore implements LockStore {
 
   private reconnectHandler = (): void => {
     // SUBSCRIBE was lost: wake waiters to re-check; re-subscribe lazily.
+    this.readyChannels.clear();
     for (const set of this.listeners.values()) for (const cb of set) cb();
   };
 

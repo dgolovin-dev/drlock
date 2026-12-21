@@ -84,6 +84,44 @@ class ReconnectableListener implements PgListener {
   }
 }
 
+class ControlledPgListener implements PgListener {
+  readonly calls: string[] = [];
+  queryGate: Promise<void> | undefined;
+  queryFailure: Error | undefined;
+  queryStarted: (() => void) | undefined;
+  private readonly notificationListeners = new Set<(msg: { channel: string; payload?: string }) => void>();
+  private readonly reconnectListeners = new Set<() => void>();
+
+  async query(text: string): Promise<PgQueryResult> {
+    this.calls.push(text);
+    this.queryStarted?.();
+    if (this.queryGate) await this.queryGate;
+    if (this.queryFailure) throw this.queryFailure;
+    return { rows: [], rowCount: 0 };
+  }
+
+  on(event: 'notification', listener: (msg: { channel: string; payload?: string }) => void): unknown {
+    this.notificationListeners.add(listener);
+    return this;
+  }
+
+  off(event: 'notification', listener: (msg: { channel: string; payload?: string }) => void): unknown {
+    this.notificationListeners.delete(listener);
+    return this;
+  }
+
+  onReconnect(listener: () => void): () => void {
+    this.reconnectListeners.add(listener);
+    return () => this.reconnectListeners.delete(listener);
+  }
+
+  get notificationListenerCount(): number {
+    return this.notificationListeners.size;
+  }
+}
+
+const silentLogger = { warn() {}, error() {} };
+
 test('reconnect resolves active subscriptions', async (t) => {
   const table = `drlock_locks_${randomUUID().replaceAll('-', '')}`;
   const pool = new Pool(connection);
@@ -260,6 +298,96 @@ test('subscribe resolves on abort', async (t) => {
   const { awakePromise } = await s.subscribe('k', ac.signal);
   ac.abort();
   await awakePromise;
+});
+
+test('subscribe with a pre-aborted signal does not LISTEN', async () => {
+  const listener = new ControlledPgListener();
+  const store = new PostgresStore({
+    pool: {} as PgPool,
+    listener,
+    table: 'drlock_locks_test',
+    channelPrefix: 'ch',
+    logger: silentLogger,
+  });
+  const ac = new AbortController();
+  ac.abort();
+  const { awakePromise } = await store.subscribe('k', ac.signal);
+  await awakePromise;
+  assert.deepEqual(listener.calls, []);
+  assert.equal(listener.notificationListenerCount, 0);
+  await store.close();
+  assert.deepEqual(listener.calls, []);
+});
+
+test('abort while LISTEN is in flight unlistens after it completes', async () => {
+  const listener = new ControlledPgListener();
+  let openGate!: () => void;
+  listener.queryGate = new Promise<void>((resolve) => { openGate = resolve; });
+  let started!: () => void;
+  const startedPromise = new Promise<void>((resolve) => { started = resolve; });
+  listener.queryStarted = started;
+  const store = new PostgresStore({
+    pool: {} as PgPool,
+    listener,
+    table: 'drlock_locks_test',
+    channelPrefix: 'ch',
+    logger: silentLogger,
+  });
+  const ac = new AbortController();
+  const subscribePromise = store.subscribe('k', ac.signal);
+  await startedPromise;
+  ac.abort();
+  openGate();
+  const { awakePromise } = await subscribePromise;
+  await awakePromise;
+  assert.equal(listener.calls.length, 2);
+  assert.match(listener.calls[0]!, /^LISTEN /);
+  assert.equal(listener.calls[1], listener.calls[0]!.replace(/^LISTEN /, 'UNLISTEN '));
+  assert.equal(listener.notificationListenerCount, 0);
+  await store.close();
+  assert.equal(listener.calls.length, 2);
+});
+
+test('failed LISTEN cleans up local listener state', async () => {
+  const listener = new ControlledPgListener();
+  listener.queryFailure = new Error('listen failed');
+  const store = new PostgresStore({
+    pool: {} as PgPool,
+    listener,
+    table: 'drlock_locks_test',
+    channelPrefix: 'ch',
+    logger: silentLogger,
+  });
+  const ac = new AbortController();
+  await assert.rejects(store.subscribe('k', ac.signal), /listen failed/);
+  assert.equal(listener.calls.length, 1);
+  assert.match(listener.calls[0]!, /^LISTEN /);
+  assert.equal(listener.notificationListenerCount, 0);
+  ac.abort();
+  await store.close();
+  assert.equal(listener.calls.length, 1);
+});
+
+test('close unlistens only this store\'s channels', async () => {
+  const listener = new ControlledPgListener();
+  const store = new PostgresStore({
+    pool: {} as PgPool,
+    listener,
+    table: 'drlock_locks_test',
+    channelPrefix: 'ch',
+    logger: silentLogger,
+  });
+  const acA = new AbortController();
+  const acB = new AbortController();
+  await store.subscribe('a', acA.signal);
+  await store.subscribe('b', acB.signal);
+  await store.close();
+  assert.equal(listener.calls.length, 4);
+  assert.match(listener.calls[0]!, /^LISTEN /);
+  assert.match(listener.calls[1]!, /^LISTEN /);
+  assert.equal(listener.calls[2], listener.calls[0]!.replace(/^LISTEN /, 'UNLISTEN '));
+  assert.equal(listener.calls[3], listener.calls[1]!.replace(/^LISTEN /, 'UNLISTEN '));
+  assert.ok(!listener.calls.includes('UNLISTEN *'));
 });
 
 test('list returns only currently acquired keys', async (t) => {

@@ -252,7 +252,11 @@ process.once('SIGTERM', async () => {
 - **FileStore is tested on one host with a local filesystem.** NFS and mounted
   object stores are untested and not guaranteed: correctness depends on mount
   semantics (atomic rename, exclusive create, mtime, `fs.watch`). Some NFS setups
-  may work out of the box; others will not.
+  may work out of the box; others will not. Lockfile mutations use a best-effort
+  sidecar `.mutex` (heartbeat, `dev/ino` checks, stale-age cleanup), not an OS
+  file lock; a process paused in a mutation longer than `mutexStaleMs` can still
+  race stale-mutex cleanup. Use Redis/PostgreSQL or a custom OS-lock store for
+  strict file coordination.
 
 ## Development
 

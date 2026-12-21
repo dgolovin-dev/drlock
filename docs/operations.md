@@ -187,15 +187,22 @@ work; use [`runInNewContext()`](../packages/core/src/lock-manager.ts#L129) there
 ## FileStore
 
 - Use one host and a local filesystem
-  ([`FileStore`](../packages/core/src/file.ts#L43)). NFS and object-store mounts
+  ([`FileStore`](../packages/core/src/file.ts#L74)). NFS and object-store mounts
   are untested; atomic rename, exclusive create, mtime, and watcher semantics
   differ.
-- Protect the lock directory with restrictive permissions.
-- [`sweep()`](../packages/core/src/file.ts#L204) removes expired lock files and
+- Protect the lock directory with restrictive permissions. FileStore creates a
+  missing directory with mode `0700` and new files with mode `0600`; existing
+  directory permissions and umask are yours to manage.
+- [`sweep()`](../packages/core/src/file.ts#L232) removes expired lock files and
   abandoned `.mutex` files. It is not required for correctness because acquire
   ignores expired records and a contender clears a mutex older than
-  [`mutexStaleMs`](../packages/core/src/file.ts#L22), but run it periodically to
+  [`mutexStaleMs`](../packages/core/src/file.ts#L18), but run it periodically to
   clean garbage left by failures.
+- The sidecar `.mutex` is best-effort, not an OS file lock. Stale age is
+  independent of lease TTL; a process paused inside a mutation longer than
+  `mutexStaleMs` can theoretically race stale-mutex cleanup even with heartbeat
+  and `dev/ino` checks. For strict cross-process file coordination, use a custom
+  OS-lock store or Redis/PostgreSQL with resource-side fencing.
 
 ## Shutdown
 

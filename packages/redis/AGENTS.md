@@ -46,10 +46,12 @@ directly.
 - `subscribe(key, signal)` requires an `AbortSignal` (also the unsubscribe) and
   resolves once `SUBSCRIBE` is active; its `awakePromise` is the wakeup. It
   resolves on next release, on reconnect, or on abort; waiters must re-check
-  state. Polling (`pollIntervalMs` in `LockManager`) is the correctness net.
-  Without a `subscriber`, acquisition effectively polls and `subscribe()` throws
-  `LockSubscribeUnavailableError` immediately (the manager treats it as the
-  polling fallback, without error logs).
+  state. An already-aborted signal sends no `SUBSCRIBE` and returns a resolved
+  `awakePromise`; abort during an in-flight subscribe, subscribe failure, and
+  `close()` unsubscribe only this store's channels. Polling (`pollIntervalMs` in
+  `LockManager`) is the correctness net. Without a `subscriber`, acquisition
+  effectively polls and `subscribe()` throws `LockSubscribeUnavailableError`
+  immediately (the manager treats it as the polling fallback, without error logs).
 - `ReconnectingRedisSubscriber` is the default ioredis adapter: ioredis reconnects
   and resubscribes, the adapter maps a post-initial `ready` to `onReconnect`.
 - Connections are injected and never created/closed here; sharing instrumented

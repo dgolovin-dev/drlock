@@ -37,8 +37,10 @@ natively; `npm run build` compiles to `dist/` for npm publishing.
 - `getState()` returns `null` when free. `subscribe(key, signal)` requires an
   `AbortSignal` (used as unsubscribe) and returns `{ awakePromise }`; awaiting it
   means the registration is active, while `awakePromise` resolves on
-  release/reconnect/abort. It is a **hint**; the manager re-checks state and
-  polls (`pollIntervalMs`) as the correctness net.
+  release/reconnect/abort. An already-aborted signal registers nothing and
+  returns an already-resolved `awakePromise`; abort/failure/close clean up only
+  this store's backend subscriptions. It is a **hint**; the manager re-checks
+  state and polls (`pollIntervalMs`) as the correctness net.
 - TTL is never prolonged. The watchdog is always on: at the lease deadline it
   aborts `lease.expirySignal` (cooperative, not preemptive), logs an abnormal
   warning, best-effort releases the store record, and unlinks the local entry; a
@@ -69,6 +71,11 @@ natively; `npm run build` compiles to `dist/` for npm publishing.
 - `acquireTimeoutMs` races the in-flight `store.acquire`; late successes are
   best-effort released. It cannot cancel the server call — drivers must have
   their own timeouts.
+- Per-key in-memory `keyGenerations` invalidate store results that overlap a
+  release/expiry/replacement, and `activeStoreAcquires` stays raised until a
+  result is adopted or discarded; cleanup uses `skipHeld` so stale results never
+  remove a newer hold. Local reentry hits are revalidated by LockState identity
+  and deadline after awaits.
 - `acquireKeys` is all-or-nothing (and rejects with `LockManagerClosedError`
   once `close()` starts, including in-flight store results): try every key non-blockingly, release partial
   results on failure, then either wait/retry, resolve `undefined`
@@ -91,7 +98,7 @@ natively; `npm run build` compiles to `dist/` for npm publishing.
 
 ## Options / defaults
 
-`ttlMs` 10s, `acquireTimeoutMs` 60s, `pollIntervalMs` 5s (all validated: ttl/poll positive integers, timeout non-negative); empty keys rejected,
+`ttlMs` 10s, `acquireTimeoutMs` 60s, `pollIntervalMs` 5s (all validated: ttl/poll positive integers, timeout non-negative, each ≤ `MAX_TIMER_MS` = 2^31-1; watchdog delay is also clamped); empty keys rejected,
 `idGenerator` `randomUUID`, `captureTrace` stack + call site, logger console,
 reporter none. Per-call: `ttlMs`, `acquireTimeoutMs`, `abortSignal`, `trace`.
 
@@ -103,11 +110,15 @@ default.
 
 - `MemoryStore`: `Map` + `Set` holders. Process-local, tests/dev only — never production.
 - `FileStore`: `<encoded>.lock` JSON (`{ contextId, workers, expiresAt, ttlMs }`),
-  atomic temp+rename writes, sidecar `<file>.mutex` with owner (dev/ino) check,
-  local cache,
-  fs watcher wakeups, `sweep()` for stale mutex/expired lock files. Custom key
-  encoding requires both `keyTransformer` + `keyUntransformer`; `list()` filters
-  expired files.
+  atomic temp+rename writes (owner rechecked before rename), sidecar
+  `<file>.mutex` with owner dev/ino check, heartbeat and quarantine stale cleanup,
+  fs watcher wakeups, `sweep()` for stale mutex/expired lock files. No in-memory
+  lock cache: the file is authoritative. Default encoding is base64url UTF-8;
+  unpaired UTF-16 surrogates use `u16~` + base64url UTF-16LE. New dirs/files use
+  modes `0700`/`0600`. Mutex stale cleanup is best-effort, not an OS file lock;
+  a paused owner can theoretically race the ownership-check→rename/unlink window.
+  Custom key encoding requires both `keyTransformer` + `keyUntransformer`;
+  `list()` filters expired files.
 - Drivers must keep the same semantics; see their own `AGENTS.md`.
 
 ## Postgres isolation note

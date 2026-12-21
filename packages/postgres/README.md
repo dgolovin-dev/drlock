@@ -113,9 +113,11 @@ the other workers validate.
 - NOTIFY channel per key: `<channelPrefix>_<sha256(key) first 32 hex chars>`.
 - `subscribe(key, signal)` requires an `AbortSignal` (also the unsubscribe).
   Awaiting it means `LISTEN` is active; its `awakePromise` resolves on
-  release/reconnect/abort. Without `listener`, it throws
-  `LockSubscribeUnavailableError` immediately;
-  `LockManager` treats it as polling-only mode.
+  release/reconnect/abort. An already-aborted signal sends no `LISTEN` and
+  returns an already-resolved `awakePromise`; abort, failure, and `close()` send
+  per-channel `UNLISTEN` only for this store's channels. Without `listener`, it
+  throws `LockSubscribeUnavailableError` immediately; `LockManager` treats it as
+  polling-only mode.
 - Connections are injected and never closed by the store; sharing instrumented
   clients is fine. Always configure Postgres timeouts (`statement_timeout` /
   `query_timeout`, pool `connectionTimeoutMillis`): lock-manager deadlines are

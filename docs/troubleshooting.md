@@ -98,7 +98,12 @@ multi-host coordination.
 ## FileStore leaves a `.mutex` file
 
 A writer crashed or stalled. A contender may clear a mutex older than
-`mutexStaleMs`; `sweep()` removes abandoned lock files. Keep host clocks sane.
+`mutexStaleMs` (default 10s; unrelated to lease `ttlMs`); `sweep()` removes
+abandoned lock files. The owner refreshes mtime with a heartbeat and checks
+`dev/ino` before mutations, but the sidecar mutex is best-effort: a process
+paused inside a mutation longer than `mutexStaleMs` can be overtaken by stale
+cleanup. Use Redis/PostgreSQL or a custom OS-lock store if strict file
+coordination matters; keep host clocks sane and permissions restrictive.
 
 ## Redis failover loses or duplicates a lock
 

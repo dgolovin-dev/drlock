@@ -68,8 +68,10 @@ process.on('SIGTERM', async () => {
   `SET ... PX <PTTL>`.
 - Wakeups are hints: `subscribe(key, signal)` requires an `AbortSignal` (also the
   unsubscribe). Awaiting it means `SUBSCRIBE` is active; its `awakePromise`
-  resolves on release, reconnect, or abort, then waiters re-check state. Without
-  `subscriber`, `subscribe()` throws
+  resolves on release, reconnect, or abort, then waiters re-check state. An
+  already-aborted signal sends no `SUBSCRIBE` and returns a resolved
+  `awakePromise`; abort, failure, and `close()` unsubscribe only this store's
+  channels. Without `subscriber`, `subscribe()` throws
   `LockSubscribeUnavailableError` immediately; `LockManager` treats that as
   polling-only mode instead of logging it. Polling (`pollIntervalMs`) remains the
   safety net.

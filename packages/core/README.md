@@ -55,10 +55,15 @@ Details:
 
 - `FileStore({ dir, keyTransformer?, keyUntransformer?, mutexStaleMs?, logger? })`
   — portable reference implementation with atomic lockfiles and a sidecar mutex;
-  `sweep()` removes stale mutex/expired lock files. Kernel `flock` or an object
-  store are valid custom `LockStore` implementations if you need them. A custom `keyTransformer` must be
+  `sweep()` removes stale mutex/expired lock files. A custom `keyTransformer` must be
   paired with `keyUntransformer` (used by `list()`); `list()` skips expired
-  lockfiles.
+  lockfiles. Default filenames are base64url UTF-8; unpaired UTF-16 surrogates use
+  a `u16~` + base64url UTF-16LE encoding so distinct JS strings never collide.
+  New directories are created `0700` and new files `0600`. The sidecar `.mutex`
+  is best-effort, not an OS file lock: stale-age cleanup (`mutexStaleMs`,
+  independent of TTL) can race a paused owner inside a mutation despite heartbeat
+  and `dev/ino` checks. Use a custom OS-lock `LockStore` or Redis/PostgreSQL for
+  strict coordination.
 - `@drlock/redis` — Lua scripts, Pub/Sub wakeup, worker-set holders.
 - `@drlock/postgres` — table + row locks, LISTEN/NOTIFY, worker-set holders.
   `acquire`/`release` require **READ COMMITTED**; PostgreSQL treats **READ
@@ -72,7 +77,10 @@ release removes the caller's worker (notOwner/notFound otherwise), delete on rel
 `getState()` returns `null` when free. `subscribe(key, signal)` requires an
 `AbortSignal` (it is also the unsubscribe) and returns a `LockSubscription`:
 await it to know the wakeup registration is active, then observe
-`awakePromise` (release/reconnect/abort). It remains only a hint; re-check state.
+`awakePromise` (release/reconnect/abort). An already-aborted signal does not
+register a backend subscription and returns an already-resolved `awakePromise`.
+Abort, subscribe failure, and store `close()` clean up the store's own backend
+subscriptions. `awakePromise` remains only a hint; re-check state.
 Redis/Postgres retry transient driver errors (at-least-once).
 
 
@@ -135,7 +143,8 @@ lock is busy. Same context requirement applies.
 `[Symbol.asyncDispose]()`.
 
 `getLockInfoAll()` is `list()` plus a state read per key (N+1); use it for
-introspection, not hot paths.
+introspection, not hot paths. Keys such as `__proto__` are returned as ordinary
+own enumerable properties, not prototype mutations.
 
 `expirySignal` aborts when the lease expires before release. It is cooperative:
 the watchdog still best-effort releases the store record, and code must observe
@@ -152,16 +161,17 @@ log). `runLocked` always releases with `'warn'`.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `ttlMs` | `10_000` | Lease duration; never auto-renewed. Positive integer. |
-| `acquireTimeoutMs` | `60_000` | Max wait for acquisition. Non-negative integer. |
-| `pollIntervalMs` | `5_000` | Polling safety net when wakeups are missed. Positive integer. |
+| `ttlMs` | `10_000` | Lease duration; never auto-renewed. Positive integer up to `2_147_483_647`. |
+| `acquireTimeoutMs` | `60_000` | Max wait for acquisition. Non-negative integer up to `2_147_483_647`. |
+| `pollIntervalMs` | `5_000` | Polling safety net when wakeups are missed. Positive integer up to `2_147_483_647`. |
 | `idGenerator` | `randomUUID` | Context ids for `runInNewContext`/implicit contexts. |
 | `captureTrace` | stack + call site | Trace captured at acquire and reused on release. |
 | `logger` | console logger | `Logger<ManagerLogFields>` (`warn`/`error`). |
 | `reporter` | none | Optional `MetricsReporter`. |
 
 Per-call `AcquireOptions`: `ttlMs`, `acquireTimeoutMs`, `abortSignal`, `trace`.
-Timing values are validated in the constructor and per call; empty key lists are rejected.
+Timing values are validated in the constructor and per call (safe integers up to
+`2_147_483_647`, the Node timer limit); empty key lists are rejected.
 
 ## Abort, TTL, shutdown
 

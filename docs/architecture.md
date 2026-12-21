@@ -377,6 +377,13 @@ wait first unless the process is being terminated anyway.
   [`fs.watch`](https://nodejs.org/api/fs.html#fswatchfilename-options-listener)
   vary, so correctness on those mounts is not assumed; the operator owns
   validation.
+- **FileStore's sidecar mutex is best-effort, not an OS lock**: a heartbeat,
+  `dev/ino` ownership checks, and quarantine-based stale cleanup reduce races,
+  but stale age (`mutexStaleMs`, default 10s) is independent of lease TTL. A
+  process paused inside a short mutation window can be overtaken by stale-mutex
+  cleanup and later rename/unlink over a newer lockfile. Strict file
+  coordination needs a custom `LockStore` using OS file locks, or
+  Redis/PostgreSQL plus resource-side fencing.
 
 ## References
 

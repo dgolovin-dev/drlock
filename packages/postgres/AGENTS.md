@@ -65,8 +65,11 @@ reconnects with backoff and drives `onReconnect`. Typical use is
 - `subscribe(key, signal)` requires an `AbortSignal` (also the unsubscribe) and
   resolves once `LISTEN` is active; its `awakePromise` is the wakeup. It
   resolves on next release, on reconnect, or on abort — a hint;
-  waiters must re-check state. Polling (`pollIntervalMs` in `LockManager`) is the
-  correctness net. Without a `listener`, `subscribe()` throws
+  waiters must re-check state. An already-aborted signal sends no `LISTEN` and
+  returns a resolved `awakePromise`; abort during an in-flight `LISTEN`, failure,
+  and `close()` use per-channel `UNLISTEN` (never `UNLISTEN *` on a shared
+  connection). Polling (`pollIntervalMs` in `LockManager`) is the correctness
+  net. Without a `listener`, `subscribe()` throws
   `LockSubscribeUnavailableError` immediately (the manager treats it as the
   polling fallback, without error logs).
 - Reconnect wakeups depend on `listener.onReconnect`; raw `pg.Client` does not

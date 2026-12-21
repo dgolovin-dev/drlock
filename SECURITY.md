@@ -18,8 +18,11 @@ lock only serializes processes that cooperate through the same store.
   available, least-privilege credentials, network isolation, and backups as
   appropriate.
 - **FileStore needs directory protection.** Anyone who can read or modify the
-  lock directory can observe or break coordination. Use restrictive filesystem
-  permissions and do not place the directory on an untrusted shared mount.
+  lock directory can observe or break coordination. FileStore creates a missing
+  directory with mode `0700` and new lock/mutex files with mode `0600`, but an
+  existing directory and the process umask remain the operator's responsibility.
+  Use restrictive filesystem permissions and do not place the directory on an
+  untrusted shared mount.
 - **Expensive introspection can be abused.** `list()`/`getLockInfoAll()` and
   large key sets can consume store resources; do not expose them as
   unauthenticated public APIs.
@@ -31,6 +34,11 @@ These are design boundaries, not vulnerabilities:
 - an expired holder may still write until the resource rejects it;
 - Redis failover can briefly lose locks and allow overlap;
 - FileStore is not guaranteed on NFS or object-store mounts;
+- FileStore's sidecar `.mutex` is best-effort, not an OS file lock. Its stale-age
+  cleanup is independent of lock TTL; heartbeat and `dev/ino` ownership checks
+  narrow, but cannot eliminate, the window where a process paused inside a
+  mutation is overtaken by a contender's stale-mutex cleanup. Use Redis/PostgreSQL
+  or a custom OS-lock store when strict file coordination matters;
 - a context id collision joins two executions into one context.
 
 See [Architecture](docs/architecture.md) and

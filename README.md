@@ -2,7 +2,6 @@
 
 [![CI](https://github.com/dgolovin-dev/drlock/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/dgolovin-dev/drlock/actions/workflows/ci.yml)
 [![npm version](https://img.shields.io/npm/v/@drlock/core.svg)](https://www.npmjs.com/package/@drlock/core)
-[![npm downloads](https://img.shields.io/npm/dm/@drlock/core.svg)](https://www.npmjs.com/package/@drlock/core)
 [![types](https://img.shields.io/npm/types/@drlock/core.svg)](https://www.npmjs.com/package/@drlock/core)
 [![license](https://img.shields.io/npm/l/@drlock/core.svg)](https://github.com/dgolovin-dev/drlock/blob/main/LICENSE)
 [![node](https://img.shields.io/node/v/@drlock/core.svg)](https://www.npmjs.com/package/@drlock/core)

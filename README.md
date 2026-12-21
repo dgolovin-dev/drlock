@@ -3,8 +3,10 @@
 [![CI](https://github.com/dgolovin-dev/drlock/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/dgolovin-dev/drlock/actions/workflows/ci.yml)
 [![npm version](https://img.shields.io/npm/v/@drlock/core.svg)](https://www.npmjs.com/package/@drlock/core)
 [![npm downloads](https://img.shields.io/npm/dm/@drlock/core.svg)](https://www.npmjs.com/package/@drlock/core)
+[![types](https://img.shields.io/npm/types/@drlock/core.svg)](https://www.npmjs.com/package/@drlock/core)
 [![license](https://img.shields.io/npm/l/@drlock/core.svg)](https://github.com/dgolovin-dev/drlock/blob/main/LICENSE)
 [![node](https://img.shields.io/node/v/@drlock/core.svg)](https://www.npmjs.com/package/@drlock/core)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/dgolovin-dev/drlock/blob/main/CONTRIBUTING.md)
 
 Distributed reentrant locks for Node.js. Reentrancy follows a logical **context
 id** across processes, not just the current call stack.
